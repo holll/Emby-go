@@ -29,9 +29,9 @@ function embyUserPath() {
   return '/Users/' + encodeURIComponent(me.id);
 }
 
-function wallEmbyQuery(state) {
+function wallEmbyQuery(state, limit = WALL_PAGE_SIZE) {
   const query = new URLSearchParams({
-    IncludeItemTypes: 'Movie', Recursive: 'true', Limit: String(WALL_PAGE_SIZE),
+    IncludeItemTypes: 'Movie', Recursive: 'true', Limit: String(limit),
     StartIndex: String(state.offset), SortBy: ({ title: 'SortName', 'title-desc': 'SortName', year: 'ProductionYear', communityrating: 'CommunityRating' })[state.sort] || 'DateCreated',
     SortOrder: state.order === 'asc' ? 'Ascending' : 'Descending', Fields: 'DateCreated'
   });

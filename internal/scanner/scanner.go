@@ -16,9 +16,36 @@ import (
 	"emby-go/internal/store"
 )
 
+// LibraryResult summarizes a requested library, including those not attempted
+// after an earlier library stops the scan.
+type LibraryResult struct {
+	UpdateReasons
+
+	LibraryID        int64  `json:"library_id"`
+	LibraryItemID    string `json:"library_item_id"`
+	Name             string `json:"name"`
+	Added            int    `json:"added"`
+	AddedPending     int    `json:"added_pending"`
+	Updated          int    `json:"updated"`
+	Deleted          int    `json:"deleted"`
+	CleanupPerformed bool   `json:"cleanup_performed"`
+	CleanupReason    string `json:"cleanup_reason,omitempty"`
+}
+
+// UpdateReasons partitions existing-record refreshes by the evidence available for the group.
+type UpdateReasons struct {
+	SourceUpdated    int `json:"source_updated,omitempty"`
+	MaterialsUpdated int `json:"materials_updated,omitempty"`
+	UnknownUpdated   int `json:"unknown_updated,omitempty"`
+}
+
 type Result struct {
-	Success int `json:"success"`
-	Pending int `json:"pending"`
+	UpdateReasons
+
+	LibraryResults []LibraryResult `json:"library_results,omitempty"`
+	AddedPending   int             `json:"added_pending,omitempty"`
+	Success        int             `json:"success"`
+	Pending        int             `json:"pending"`
 	// 组级增量扫描统计。full 也会写入基线，因此这两组字段对两种模式都有效。
 	Mode             string `json:"mode,omitempty"`
 	GroupsTotal      int    `json:"groups_total,omitempty"`
@@ -40,6 +67,8 @@ type Result struct {
 	// IndexedSources is populated only by RescanOne after metadata/actors commit.
 	// It is internal evidence, not a new public scan-response field.
 	IndexedSources []string `json:"-"`
+	// RefreshTags are scan-committed NFO/image paths whose cached tags may be stale.
+	RefreshTags []string `json:"-"`
 }
 
 type candidate struct {

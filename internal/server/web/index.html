@@ -95,6 +95,21 @@
       </div>
     </header>
 
+    <section id="scan-progress" class="scan-progress" hidden aria-label="媒体库扫描任务">
+      <div class="scan-progress-top">
+        <span class="scan-progress-label">媒体库扫描</span>
+        <button id="scan-progress-close" class="icon-btn" type="button" aria-label="收起扫描结果" title="收起扫描结果（不会取消任务）" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <strong id="scan-progress-title" role="status" aria-live="polite" aria-atomic="true">正在准备扫描…</strong>
+      <progress id="scan-progress-fill" max="100" aria-labelledby="scan-progress-title" aria-describedby="scan-progress-count">扫描进度</progress>
+      <div class="scan-progress-meta">
+        <span id="scan-progress-count">总量待确认</span>
+        <span>后台运行，可继续浏览</span>
+      </div>
+      <small id="scan-progress-detail"></small>
+      <div id="scan-library-summary" hidden></div>
+    </section>
+
     <div id="content" class="content" aria-live="polite"></div>
   </main>
 </div>
@@ -137,20 +152,6 @@
     <div id="player-stage" class="player-stage"></div>
   </div>
 </dialog>
-
-<section id="scan-progress" class="scan-progress" hidden aria-label="媒体库扫描任务">
-  <div class="scan-progress-top">
-    <span class="scan-progress-label">媒体库扫描</span>
-    <button id="scan-progress-close" class="icon-btn" type="button" aria-label="收起扫描结果" title="收起扫描结果（不会取消任务）" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
-  </div>
-  <strong id="scan-progress-title" role="status" aria-live="polite" aria-atomic="true">正在准备扫描…</strong>
-  <progress id="scan-progress-fill" max="100" aria-labelledby="scan-progress-title" aria-describedby="scan-progress-count">扫描进度</progress>
-  <div class="scan-progress-meta">
-    <span id="scan-progress-count">总量待确认</span>
-    <span>后台运行，可继续浏览</span>
-  </div>
-  <small id="scan-progress-detail"></small>
-</section>
 
 <dialog id="update-overlay" class="scrape-overlay" aria-labelledby="update-title">
   <div class="scrape-modal update-modal">

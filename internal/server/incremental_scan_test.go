@@ -28,16 +28,18 @@ type scanTaskView struct {
 	Mode   string `json:"mode"`
 	Error  string `json:"error"`
 	Result *struct {
-		Mode             string `json:"mode"`
-		GroupsTotal      int    `json:"groups_total"`
-		GroupsDone       int    `json:"groups_done"`
-		UnchangedGroups  int    `json:"unchanged_groups"`
-		Added            int    `json:"added"`
-		Updated          int    `json:"updated"`
-		Deleted          int    `json:"deleted"`
-		IndexChanged     bool   `json:"index_changed"`
-		CleanupPerformed bool   `json:"cleanup_performed"`
-		Incomplete       bool   `json:"incomplete"`
+		scanner.UpdateReasons
+		LibraryResults   []scanner.LibraryResult `json:"library_results"`
+		Mode             string                  `json:"mode"`
+		GroupsTotal      int                     `json:"groups_total"`
+		GroupsDone       int                     `json:"groups_done"`
+		UnchangedGroups  int                     `json:"unchanged_groups"`
+		Added            int                     `json:"added"`
+		Updated          int                     `json:"updated"`
+		Deleted          int                     `json:"deleted"`
+		IndexChanged     bool                    `json:"index_changed"`
+		CleanupPerformed bool                    `json:"cleanup_performed"`
+		Incomplete       bool                    `json:"incomplete"`
 	} `json:"result"`
 }
 
@@ -123,8 +125,30 @@ func TestIncrementalScanSkipsUnchangedGroupsAndRebuildsOnChange(t *testing.T) {
 	}
 	_, third := submitScan(t, ts, token, "?mode=incremental", "inc-3")
 	done = waitScanTask(t, ts, token, third.TaskID)
-	if done.Status != "succeeded" || done.Result == nil || done.Result.Updated != 1 || done.Result.UnchangedGroups != 0 {
+	if done.Status != "succeeded" || done.Result == nil || done.Result.Updated != 1 || done.Result.UnchangedGroups != 0 || done.Result.MaterialsUpdated != 1 || done.Result.SourceUpdated != 0 || len(done.Result.LibraryResults) != 1 || done.Result.LibraryResults[0].MaterialsUpdated != 1 {
 		t.Fatalf("changed incremental result: %+v", done)
+	}
+
+	poster := filepath.Join(root, "poster.png")
+	writePNGImage(t, poster, 120, 180)
+	_, art := submitScan(t, ts, token, "?mode=incremental", "inc-art")
+	if done = waitScanTask(t, ts, token, art.TaskID); done.Status != "succeeded" || done.Result == nil || done.Result.MaterialsUpdated != 1 || done.Result.SourceUpdated != 0 {
+		t.Fatalf("new poster: %+v", done)
+	}
+	before := app.posterTag(poster)
+	writePNGImage(t, poster, 121, 180)
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(poster, later, later); err != nil {
+		t.Fatal(err)
+	}
+	_, art = submitScan(t, ts, token, "?mode=incremental", "inc-replace-art")
+	if done = waitScanTask(t, ts, token, art.TaskID); done.Status != "succeeded" || done.Result == nil || done.Result.MaterialsUpdated != 1 || app.posterTag(poster) == before {
+		t.Fatalf("same-name poster replacement did not refresh the image tag: %+v", done)
+	}
+	writeFile(t, filepath.Join(root, "Test Movie (2020).strm"), "https://media.test/replacement.mp4\n")
+	_, changedSource := submitScan(t, ts, token, "?mode=incremental", "inc-source")
+	if done = waitScanTask(t, ts, token, changedSource.TaskID); done.Status != "succeeded" || done.Result == nil || done.Result.SourceUpdated != 1 || done.Result.MaterialsUpdated != 0 {
+		t.Fatalf("changed source: %+v", done)
 	}
 
 	_, full := submitScan(t, ts, token, "?mode=full", "full-1")
@@ -174,6 +198,9 @@ func TestEmptyInventoryBlockedUnlessExplicitlyConfirmed(t *testing.T) {
 	done := waitScanTask(t, ts, token, blocked.TaskID)
 	if done.Status != "failed" || done.Result == nil || !done.Result.Incomplete || done.Result.CleanupPerformed || done.Result.Deleted != 0 {
 		t.Fatalf("empty inventory must be blocked: %+v", done)
+	}
+	if items := done.Result.LibraryResults; len(items) != 1 || items[0].CleanupPerformed || items[0].CleanupReason != "empty_inventory" || items[0].Deleted != 0 {
+		t.Fatalf("empty inventory must explain why it preserved the index: %+v", items)
 	}
 	source := filepath.Join(root, "Test Movie (2020).strm")
 	if _, err := app.db.MovieIDByPath(source); err != nil {
@@ -330,11 +357,18 @@ func TestScanPartialFailureAndUnchangedCache(t *testing.T) {
 	if _, err := app.db.AddLibrary("Unavailable", filepath.Join(t.TempDir(), "missing")); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := app.db.AddLibrary("Not attempted", filepath.Join(t.TempDir(), "later")); err != nil {
+		t.Fatal(err)
+	}
 	app.cache.Set("scan-test-sentinel", []byte("old"), time.Hour)
 	_, created := submitScan(t, ts, token, "?mode=incremental", "partial")
 	done := waitScanTask(t, ts, token, created.TaskID)
 	if done.Status != "failed" || done.Result == nil || done.Result.Added != 1 || !done.Result.IndexChanged || !done.Result.Incomplete || done.Result.GroupsDone < 1 {
 		t.Fatalf("partial result %+v", done)
+	}
+	entries := done.Result.LibraryResults
+	if len(entries) != 3 || entries[0].LibraryItemID != externalLibraryID(libs[0].ID) || entries[0].Added != 1 || !entries[0].CleanupPerformed || entries[1].CleanupReason != "scan_error" || entries[2].CleanupReason != "not_attempted" {
+		t.Fatalf("per-library result %+v", entries)
 	}
 	if _, ok := app.cache.Get("scan-test-sentinel"); ok {
 		t.Fatal("partial commit retained stale cache")

@@ -79,7 +79,7 @@ function debounce(fn, wait = 400) {
   };
 }
 
-async function api(path, options = {}) {
+async function api(path, options = {}, read = response => response.json()) {
   const requestToken = token;
   const currentIdentity = () => localStorage.getItem('emby_token') === requestToken;
   const identityError = () => Object.assign(new Error('登录身份已变更，请重新打开页面'), { status: 401, code: 'IDENTITY_CHANGED' });
@@ -110,7 +110,7 @@ async function api(path, options = {}) {
   if (response.status === 204) {
     return webhookStatus ? { webhook_status: webhookStatus } : null;
   }
-  const result = await response.json();
+  const result = await read(response);
   if (!currentIdentity()) throw identityError();
   return result;
 }
@@ -262,6 +262,8 @@ async function pageOverview() {
   const tasksBox = content.querySelector('#overview-tasks');
   const tasksCount = content.querySelector('[data-dash="tasks-count"]');
   const activityBox = content.querySelector('#overview-activity');
+  const activityDisclosure = content.querySelector('#overview-activity-disclosure');
+  const activityMore = content.querySelector('#overview-activity-more');
   let sessions = [], runningTasks = [];
   const refresh = async (button, read) => {
     if (!current() || button.getAttribute('aria-disabled') === 'true') return;
@@ -314,7 +316,7 @@ async function pageOverview() {
       const items = Array.isArray(data.items) ? data.items : [];
       runningTasks = items.filter(item => item.status === 'running' || item.status === 'queued');
       tasksBox.innerHTML = tasksPanel(runningTasks);
-      if (tasksCount) tasksCount.textContent = runningTasks.length ? `${runningTasks.length} 个运行中` : '空闲';
+      if (tasksCount) tasksCount.textContent = runningTasks.length ? `${runningTasks.length} 个进行中` : '空闲';
     } catch (error) {
       if (!current()) return;
       tasksBox.innerHTML = `<p class="dash-note" role="status">运行任务读取失败：${esc(error.message || '请求失败')}</p>`;
@@ -330,10 +332,16 @@ async function pageOverview() {
     try {
       const data = await api('/playback-events?limit=7');
       if (!current()) return;
-      activityBox.innerHTML = activityPanel(Array.isArray(data.items) ? data.items : []);
+      const items = Array.isArray(data.items) ? data.items : [];
+      const preview = activityPanel(items.slice(0, 3));
+      const more = items.length > 3 ? activityPanel(items.slice(3)) : '';
+      if (activityBox.innerHTML !== preview) activityBox.innerHTML = preview;
+      if (activityMore.innerHTML !== more) activityMore.innerHTML = more;
+      activityDisclosure.hidden = !more;
     } catch (error) {
       if (!current()) return;
       activityBox.innerHTML = `<p class="dash-note" role="status">最近活动读取失败：${esc(error.message || '请求失败')}</p>`;
+      activityDisclosure.hidden = true;
     }
   };
   libraryRefresh.addEventListener('click', readLibraries);
@@ -381,11 +389,15 @@ async function pageLibraries() {
           <h2>媒体库</h2>
           <span class="hint" style="margin:0">共 ${esc(total)} 个 · 顺序即 Emby 客户端里的库顺序</span>
         </div>
-        <button type="button" class="btn btn-accent" data-lib-add>${icon('plus')}<span>添加媒体库</span></button>
+        <div class="panel-actions">
+          <button type="button" class="btn" data-lib-scan-all${items.length ? '' : ' disabled'}>${icon('refresh')}<span>全部扫描</span></button>
+          <a class="btn" href="?new=scan#scheduled">设置定时扫描</a>
+          <button type="button" class="btn btn-accent" data-lib-add>${icon('plus')}<span>添加媒体库</span></button>
+        </div>
       </div>
       ${items.length ? `<div class="library-grid">${items.map((item, index) => `<article class="library-card">
         <div class="library-cover">${item.cover
-          ? `<img loading="lazy" width="480" height="270" src="${esc(item.cover)}?maxWidth=480" alt="">`
+          ? `<img loading="lazy" width="480" height="270" src="${esc(item.cover)}?maxWidth=480${item.cover_tag ? '&amp;tag=' + esc(encodeURIComponent(item.cover_tag)) : ''}" alt="">`
           : `<span class="library-cover-fallback">${icon('film')}</span>`}</div>
         <div class="library-card-body">
           <h3 class="library-title">${esc(item.Name)}</h3>
@@ -399,6 +411,7 @@ async function pageLibraries() {
           </div>
           <div class="library-actions">
             <button class="btn btn-sm" data-lib-cover="${esc(item.Id)}" title="上传封面图片">${icon('image')}<span>封面</span></button>
+            <button type="button" class="btn btn-sm" data-lib-cover-preview="${esc(item.Id)}">封面管理</button>
             ${item.cover ? `<button class="btn btn-sm" data-lib-cover-clear="${esc(item.Id)}" title="移除封面（回退自动封面）">${icon('x')}<span>移除封面</span></button>` : ''}
             ${me?.is_admin ? `<button type="button" class="btn btn-sm library-sprite-open" data-lib-sprites="${esc(item.Id)}" aria-haspopup="dialog" aria-controls="library-sprite-settings">预览设置</button>` : ''}
             <button class="btn btn-sm" data-lib-scan="${esc(item.Id)}" title="仅扫描该媒体库">${icon('refresh')}<span>扫描</span></button>
@@ -459,6 +472,7 @@ async function pageLibraries() {
       refreshPage(pageLibraries, gen);
     } catch (e) { toast(e.message, 'error'); }
   });
+  document.querySelector('[data-lib-scan-all]')?.addEventListener('click', () => runScan());
   document.querySelectorAll('[data-lib-scan]').forEach(button => button.addEventListener('click', () => runScan(button.dataset.libScan)));
   document.querySelectorAll('[data-lib-move]').forEach(button => button.addEventListener('click', async () => {
     button.disabled = true;
@@ -468,6 +482,10 @@ async function pageLibraries() {
     } catch (e) { toast(e.message, 'error'); button.disabled = false; }
   }));
   // 上传封面：所有「封面」按钮共用同一个隐藏 file input，先记住目标库再打开选择器。
+  document.querySelectorAll('[data-lib-cover-preview]').forEach(button => button.addEventListener('click', () => {
+    const item = items.find(library => String(library.Id) === button.dataset.libCoverPreview);
+    void openCoverDialog({ name: item.Name, library: item.Id, refresh: () => refreshPage(pageLibraries, gen) });
+  }));
   const coverInput = document.querySelector('#lib-cover-file');
   let coverTarget = null;
   document.querySelectorAll('[data-lib-cover]').forEach(button => button.addEventListener('click', () => {
@@ -498,6 +516,96 @@ async function pageLibraries() {
   }));
 }
 
+/* ---------------------------------------------------------------- 单项封面 */
+async function openCoverDialog({ name, library, collection, refresh }) {
+  const base = library ? '/library-cover' : '/collection-cover';
+  const target = library ? { library } : { collection };
+  const query = new URLSearchParams(target);
+  const run = library ? { libraries: [library] } : { collections: [collection] };
+  const dialog = document.createElement('dialog');
+  dialog.id = 'cover-preview-dialog';
+  dialog.className = 'scrape-overlay';
+  dialog.setAttribute('aria-labelledby', 'cover-preview-title');
+  dialog.innerHTML = `<div class="scrape-modal cover-preview-modal">
+    <header class="scrape-head"><strong id="cover-preview-title">封面 · ${esc(name)}</strong>
+      <form method="dialog"><button class="btn btn-sm" autofocus>关闭</button></form></header>
+    <div class="scrape-body"><p class="hint" data-cover-source></p>
+      <p class="hint">预览不会修改当前封面，自定义图不会被覆盖。</p>
+      <img data-cover-preview alt="拼贴封面预览" hidden>
+      <p role="status" data-cover-status>正在读取封面…</p>
+      <div class="row-actions"><button type="button" class="btn btn-accent" data-cover-apply disabled>应用到当前项</button>
+      <button type="button" class="btn" data-cover-revert hidden disabled>撤销拼贴</button></div>
+    </div></div>`;
+  document.body.append(dialog);
+  dialog.showModal();
+  const controller = new AbortController();
+  const image = dialog.querySelector('[data-cover-preview]');
+  const sourceLabel = dialog.querySelector('[data-cover-source]');
+  const status = dialog.querySelector('[data-cover-status]');
+  const apply = dialog.querySelector('[data-cover-apply]');
+  const revert = dialog.querySelector('[data-cover-revert]');
+  let objectURL, changed = false;
+  dialog.addEventListener('close', () => {
+    controller.abort();
+    if (objectURL) URL.revokeObjectURL(objectURL);
+    dialog.remove();
+    if (changed) refresh();
+  }, { once: true });
+  const labels = { upload: '上传图', directory: '目录图', collage: '拼贴', representative: '代表影片图', custom: '自定义图', none: '无封面' };
+  const readSource = async () => {
+    const info = await api(`${base}/info?${query}`, { signal: controller.signal });
+    sourceLabel.textContent = `当前封面：${labels[info.source] || '未知'}`;
+    revert.hidden = info.source !== 'collage';
+    return info.protected || ['upload', 'directory', 'custom'].includes(info.source);
+  };
+  let protectedCover = false;
+  const mutate = async action => {
+    apply.disabled = revert.disabled = true;
+    status.textContent = action === 'run' ? '正在生成封面…' : '正在撤销拼贴…';
+    try {
+      const body = action === 'run' ? { ...run, apply: true } : target;
+      const result = await api(`${base}/${action}`, { method: 'POST', body: JSON.stringify(body) });
+      changed = true;
+      if (!dialog.open) { refresh(); return; }
+      if (action === 'run') {
+        const task = new URLSearchParams({ task_id: result.task_id, instance_id: result.instance_id });
+        let finished = false;
+        for (let i = 0; i < 600 && dialog.open; i++) {
+          const progress = await api(`${base}/status?${task}`, { signal: controller.signal });
+          if (!progress.running) {
+            status.textContent = progress.error || (progress.skipped ? `未应用：${progress.skip_notes?.[0]?.reason || '已跳过'}` : '拼贴已应用。');
+            finished = true;
+            break;
+          }
+          await delay(1000);
+        }
+        if (!finished && dialog.open) status.textContent = '等待超时，请到任务页确认。';
+      } else status.textContent = '已撤销拼贴。';
+      if (dialog.open) protectedCover = await readSource();
+    } catch (error) {
+      if (dialog.open) status.textContent = error.message;
+    } finally {
+      if (dialog.open) { apply.disabled = protectedCover || !objectURL; revert.disabled = false; }
+    }
+  };
+  apply.onclick = () => mutate('run');
+  revert.onclick = () => mutate('revert');
+  try {
+    protectedCover = await readSource();
+    const blob = await api(`${base}/preview?${query}`, { signal: controller.signal }, response => response.blob());
+    if (!dialog.open) return;
+    objectURL = URL.createObjectURL(blob);
+    image.src = objectURL;
+    image.hidden = false;
+    apply.disabled = protectedCover;
+    status.textContent = protectedCover ? '当前自定义封面会保留；这里只预览。' : '预览已就绪。';
+  } catch (error) {
+    if (dialog.open) status.textContent = `预览未完成：${error.message}`;
+  } finally {
+    if (dialog.open) revert.disabled = false;
+  }
+}
+
 // 展示层与 store.CleanDisplayName 保持一致；不要用于编辑值、路径或播放身份。
 function cleanDisplayName(value) {
   return String(value || '').trim().replace(/[ ._-]+CD[1-9][0-9]*$/i, '').trim();
@@ -518,10 +626,12 @@ function wallCard(item, layout = 'poster') {
   // *Card 布局把标题压在图片底部；其余布局把标题放在图片之外。
   const thumb = layout === 'thumb' || layout === 'thumbCard';
   const caption = layout === 'posterCard' || layout === 'thumbCard';
-  if (item.Status === 'pending') {
-    const status = item.last_scrape_at || item.last_scrape_error ? 'needs_attention' : 'unscraped';
-    const label = `<span class="wall-title" title="${esc(title)}">${esc(title)}</span><small>${STATUS_TEXT[status]} · 编辑元数据</small>`;
-    return `<button type="button" class="wall-card pending-card${thumb ? ' is-thumb' : ''}${caption ? ' has-caption' : ''}" data-edit-pending="${item.id}" aria-label="编辑元数据：${esc(title)}">
+  if (item.Status === 'pending' || item.maintenance === 'index_recovery') {
+    const status = item.maintenance === 'index_recovery' ? 'index_recovery' : item.last_scrape_at || item.last_scrape_error ? 'needs_attention' : 'unscraped';
+    const action = { index_recovery: '恢复索引', needs_attention: '核对刮削', unscraped: '编辑元数据' }[status];
+    const reason = status === 'index_recovery' ? '索引待恢复' : STATUS_TEXT[status];
+    const label = `<span class="wall-title" title="${esc(title)}">${esc(title)}</span><small>${reason} · ${action}</small>`;
+    return `<button type="button" class="wall-card pending-card${thumb ? ' is-thumb' : ''}${caption ? ' has-caption' : ''}" data-edit-pending="${item.id}" data-maintenance="${status}" aria-label="${action}：${esc(title)}">
       <span class="wall-poster${thumb ? ' is-thumb' : ''}">${caption ? `<span class="wall-caption">${label}</span>` : `<span class="wall-path">${esc(title)}</span>`}</span>
       ${caption ? '' : `<span class="wall-meta">${label}</span>`}
     </button>`;
@@ -681,7 +791,9 @@ async function pageItems() {
     params.set('favorite', '1');
     history.replaceState(history.state, '', location.pathname + '?' + params.toString() + location.hash);
   }
-  const pending = view === 'movies' && typeof me !== 'undefined' && me?.is_admin && params.get('status') === 'pending';
+  const maintenanceFilters = [['pending', '全部未刮削'], ['unscraped', '从未刮削'], ['needs_attention', '刮削失败／待确认'], ['index_recovery', '索引待恢复']];
+  const pending = view === 'movies' && typeof me !== 'undefined' && me?.is_admin
+    ? (maintenanceFilters.find(([key]) => key === params.get('status'))?.[0] || '') : '';
   const status = !collectionList && ['played', 'unplayed'].includes(params.get('status')) ? params.get('status') : '';
   const favorite = !collectionList && !pending && params.get('favorite') === '1';
   if (!pending && !status && params.has('status')) { params.delete('status'); history.replaceState(history.state, '', location.pathname + (params.toString() ? '?' + params.toString() : '') + location.hash); }
@@ -695,18 +807,20 @@ async function pageItems() {
     params.delete('sort'); params.delete('order');
     history.replaceState(history.state, '', location.pathname + (params.toString() ? '?' + params.toString() : '') + location.hash);
   }
-  // 库筛选：URL 里的 library_id 若指向已删除的库，回退「全部」并同步清洗 URL，
-  // 避免刷新后一直停在空列表（旧书签/前进后退同样适用）。
-  const views = (await embyRequest(embyUserPath() + '/Views')).Items || [];
-  if (gen !== pageGen || requestGen !== wallGen) return;
-  const libraries = views.filter(lib => lib.CollectionType !== 'boxsets' && lib.Id !== 'boxsets');
   const requestedLib = params.get('library_id') || '';
   if (requestedLib === 'boxsets') {
     params.delete('library_id'); params.set('view', 'collections');
     history.replaceState(history.state, '', location.pathname + '?' + params.toString() + location.hash);
     return pageItems();
   }
-  const libraryID = view === 'movies' && libraries.some(lib => String(lib.Id) === requestedLib) ? requestedLib : '';
+  // 单库书签先验证可见性；切到「全部库」时也先加载筛选栏，以恢复原控件焦点。
+  const loadLibraries = async () => ((await embyRequest(embyUserPath() + '/Views')).Items || [])
+    .filter(lib => lib.CollectionType !== 'boxsets' && lib.Id !== 'boxsets');
+  const libraryFocus = typeof pendingWallFocus !== 'undefined' && ['[data-lib=""]', '#item-lib'].includes(pendingWallFocus);
+  const waitForLibraries = view === 'movies' && (requestedLib || libraryFocus);
+  const libraries = waitForLibraries ? await loadLibraries() : [];
+  if (gen !== pageGen || requestGen !== wallGen) return;
+  const libraryID = libraries.some(lib => String(lib.Id) === requestedLib) ? requestedLib : '';
   if (requestedLib && !libraryID) {
     params.delete('library_id');
     history.replaceState(history.state, '', location.pathname + (params.toString() ? '?' + params.toString() : '') + location.hash);
@@ -746,31 +860,29 @@ async function pageItems() {
   const sorts = collectionView ? [['title', '标题 A–Z'], ['title-desc', '标题 Z–A']]
     : [['datecreated', '最近入库'], ['title', '标题'], ['year', '年份'], ['communityrating', '评分']];
   // 库少时平铺成 Tab，库多（>8）转下拉，避免筛选行被撑爆。
-  const libFilter = libraries.length <= 8
+  const libFilter = libraries => libraries.length <= 8
     ? `<button class="pill ${libraryID === '' ? 'is-active' : ''}" data-lib="" aria-pressed="${libraryID === ''}">全部库</button>` +
       libraries.map(lib => `<button class="pill ${libraryID === String(lib.Id) ? 'is-active' : ''}" data-lib="${esc(lib.Id)}" aria-pressed="${libraryID === String(lib.Id)}">${esc(lib.Name)}</button>`).join('')
     : `<select id="item-lib" aria-label="媒体库"><option value="">全部库</option>${libraries.map(lib =>
         `<option value="${esc(lib.Id)}" ${libraryID === String(lib.Id) ? 'selected' : ''}>${esc(lib.Name)}</option>`).join('')}</select>`;
   content.innerHTML = `
-    <section class="panel">
-      <div class="panel-head">
-        <h2>媒体墙</h2>
-        <div class="panel-actions">
-          <span class="hint" id="wall-count" style="margin:0"></span>
-
-        </div>
-      </div>
+    <section class="panel media-wall" aria-labelledby="page-title">
       <nav class="filters wall-view-switch" aria-label="媒体类型"><button type="button" class="pill ${view === 'movies' ? 'is-active' : ''}" data-wall-view="movies" aria-pressed="${view === 'movies'}">影片</button><button type="button" class="pill ${view === 'collections' ? 'is-active' : ''}" data-wall-view="collections" aria-pressed="${view === 'collections'}">合集</button></nav>
-      ${collection ? `<div class="collection-heading"><button type="button" class="btn" id="collection-back">← 返回合集</button><div><h3 id="collection-title">${esc(collection.Name)}</h3><p>${Number.isInteger(collection.ChildCount) ? `${collection.ChildCount} 部影片 · ` : ''}选择影片查看详情或播放</p></div></div>` : ''}
-      ${view === 'movies' && libraries.length ? `<div class="filters">${libFilter}</div>` : ''}
+      ${collection ? `<div class="collection-heading"><button type="button" class="btn" id="collection-back">← 返回合集</button><div><h3 id="collection-title">${esc(collection.Name)}</h3><p>${Number.isInteger(collection.ChildCount) ? `${collection.ChildCount} 部影片 · ` : ''}选择影片查看详情或播放</p></div>${me?.is_admin ? '<button type="button" class="btn" id="collection-cover-manage">封面管理</button>' : ''}</div>` : ''}
+      ${view === 'movies' ? `<div id="wall-library-filters" class="filters"${waitForLibraries && !libraries.length ? ' hidden' : ''}>${waitForLibraries ? (libraries.length ? libFilter(libraries) : '') : '<span class="hint" role="status">正在加载媒体库筛选…</span>'}</div>` : ''}
       ${entity && !collection ? `<div class="filters"><span class="filter-chip">${esc(entity[1])}：${esc(entity[2])}
         <button class="chip-x" id="entity-clear" title="清除该筛选" aria-label="清除筛选"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></span></div>` : ''}
-      <div class="filters wall-toolbar">
+      <search class="filters wall-toolbar" aria-label="媒体搜索与显示">
         <input id="item-search" aria-label="搜索媒体" placeholder="搜索标题 / 番号 / 原名" value="${esc(search)}">
-        <select id="item-sort" aria-label="排序方式">${sorts.map(([value, label]) => `<option value="${value}" ${sort === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>
-        <button type="button" class="btn btn-sm" id="item-order" aria-label="排序方向：${order === 'asc' ? '升序' : '降序'}" title="切换排序方向">${order === 'asc' ? '↑ 升序' : '↓ 降序'}</button>
-        <select id="item-layout" aria-label="布局">${Object.entries(WALL_LAYOUT_TEXT).map(([value, label]) => `<option value="${value}" ${layout === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>
-      </div>
+        <details class="wall-display"${typeof pendingWallFocus !== 'undefined' && (pendingWallFocus === '#item-sort' || pendingWallFocus === '#item-order') ? ' open' : ''}>
+          <summary>排序与布局</summary>
+          <div class="wall-display-options">
+            <select id="item-sort" aria-label="排序方式">${sorts.map(([value, label]) => `<option value="${value}" ${sort === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>
+            <button type="button" class="btn btn-sm" id="item-order" aria-label="排序方向：${order === 'asc' ? '升序' : '降序'}" title="切换排序方向">${order === 'asc' ? '↑ 升序' : '↓ 降序'}</button>
+            <select id="item-layout" aria-label="布局">${Object.entries(WALL_LAYOUT_TEXT).map(([value, label]) => `<option value="${value}" ${layout === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select>
+          </div>
+        </details>
+      </search>
       ${activeFilters.length ? `<div class="filters wall-active-filters" id="wall-active-filters" aria-label="当前筛选">${activeFilters.map(filterChip).join('')}</div>` : ''}
       ${collectionList ? '' : `<div class="filters wall-status-filters">
         <div class="pill-group" role="group" aria-label="播放状态">
@@ -779,8 +891,9 @@ async function pageItems() {
         ${pending ? '' : `<div class="pill-group" role="group" aria-label="收藏">
           <button class="pill ${favorite ? 'is-active' : ''}" data-favorite="1" aria-pressed="${favorite}">仅收藏</button>
         </div>`}
-        ${view === 'movies' && typeof me !== 'undefined' && me?.is_admin ? `<button type="button" class="pill ${pending ? 'is-active' : ''}" data-status="pending" aria-pressed="${!!pending}">未刮削</button>` : ''}
+        ${view === 'movies' && typeof me !== 'undefined' && me?.is_admin ? `<button type="button" class="pill ${pending ? 'is-active' : ''}" data-status="pending" aria-pressed="${!!pending}">待处理</button>` : ''}
       </div>`}
+      ${pending ? `<div class="filters" role="group" aria-label="待处理分类">${maintenanceFilters.map(([value, label]) => `<button type="button" class="pill ${pending === value ? 'is-active' : ''}" data-maintenance-filter="${value}" aria-pressed="${pending === value}">${esc(label)}</button>`).join('')}</div>` : ''}
       <div id="probe-progress" class="probe-progress" hidden>
         <div class="scan-progress-head"><strong id="probe-progress-title">探测中…</strong><span id="probe-progress-count"></span></div>
         <progress class="task-progress-fill" id="probe-progress-fill" max="100" aria-labelledby="probe-progress-title" aria-describedby="probe-progress-count">媒体信息探测进度</progress>
@@ -792,11 +905,12 @@ async function pageItems() {
 <button class="btn" id="wall-scrape">未刮削与需处理：打开刮削管理</button>
 <button class="btn" id="probe-media" title="调用系统 ffprobe 读取码率/分辨率/编码等真实参数并写回 NFO（与扫库相互独立）">${icon('probe')}<span>探测媒体信息</span></button>
       ${typeof me !== 'undefined' && me?.is_admin ? `<div class="filters"><button type="button" class="btn" id="wall-translate-toggle" aria-expanded="false" aria-controls="wall-translate-panel">选择影片仅翻译</button><span id="wall-translate-count" role="status">已选 0 部（最多1000）</span></div><section id="wall-translate-panel" hidden>${translationWidget('wall-translate')}</section>` : ''}
+        <p class="hint">扫描会跳过非 HTTP(S) 来源的 .strm 文件。</p>
       </div></details>`}
+      <p class="hint wall-count" id="wall-count"></p>
       <div class="wall wall-layout-${layout}${layout === 'list' ? ' wall-list' : ''}" id="wall"></div>
       <div id="wall-empty"></div>
       <div id="wall-more" class="wall-more"></div>
-      <p class="hint">点击海报打开详情抽屉（抽屉内可播放、刮削、探测、编辑元数据）；海报上的播放图标为快捷播放。非 http(s) 源的 .strm 在扫描时直接跳过，不会出现在这里。</p>
     </section>`;
   if (typeof pendingWallFocus !== 'undefined' && pendingWallFocus) {
     const target = document.querySelector(pendingWallFocus);
@@ -827,6 +941,9 @@ async function pageItems() {
     });
   });
   // 返回合集列表：优先用历史回退拿回进入前的筛选，没有可回退的历史就直接清参数。
+  document.querySelector('#collection-cover-manage')?.addEventListener('click', () => {
+    void openCoverDialog({ name: collection.Name, collection: collection.Name, refresh: () => refreshPage(pageItems, gen) });
+  });
   document.querySelector('#collection-back')?.addEventListener('click', () => {
     if (history.state && history.state.wallFromCollections) { history.back(); return; }
     const qs = new URLSearchParams(location.search);
@@ -849,6 +966,15 @@ async function pageItems() {
     pushQuery(qs);
     refreshPage(pageItems, gen);
   }));
+  document.querySelectorAll('[data-maintenance-filter]').forEach(button => button.addEventListener('click', () => {
+    const value = button.dataset.maintenanceFilter;
+    if (pending === value) return;
+    const qs = new URLSearchParams(location.search);
+    qs.set('status', value);
+    pendingWallFocus = `[data-maintenance-filter="${value}"]`;
+    pushQuery(qs);
+    refreshPage(pageItems, gen);
+  }));
   document.querySelectorAll('[data-favorite]').forEach(button => button.addEventListener('click', () => {
     const qs = new URLSearchParams(location.search);
     if (favorite) qs.delete('favorite'); else qs.set('favorite', '1');
@@ -857,22 +983,25 @@ async function pageItems() {
     refreshPage(pageItems, gen);
   }));
   // 库筛选 Tab：与状态/搜索/排序叠加，只动 library_id 一个参数。
-  document.querySelectorAll('.pill[data-lib]').forEach(button => button.addEventListener('click', () => {
-    const qs = new URLSearchParams(location.search);
-    const value = button.dataset.lib;
-    if (value) { qs.set('library_id', value); qs.delete('collection'); } else qs.delete('library_id');
-    pendingWallFocus = '[data-lib="' + (qs.get('library_id') || '') + '"]';
-    pushQuery(qs);
-    refreshPage(pageItems, gen);
-  }));
-  const libSelect = document.querySelector('#item-lib');
-  if (libSelect) libSelect.addEventListener('change', () => {
-    const qs = new URLSearchParams(location.search);
-    if (libSelect.value) { qs.set('library_id', libSelect.value); qs.delete('collection'); } else qs.delete('library_id');
-    pendingWallFocus = '#item-lib';
-    pushQuery(qs);
-    refreshPage(pageItems, gen);
-  });
+  const bindLibraryFilters = () => {
+    document.querySelectorAll('.pill[data-lib]').forEach(button => button.addEventListener('click', () => {
+      const qs = new URLSearchParams(location.search);
+      const value = button.dataset.lib;
+      if (value) { qs.set('library_id', value); qs.delete('collection'); } else qs.delete('library_id');
+      pendingWallFocus = '[data-lib="' + (qs.get('library_id') || '') + '"]';
+      pushQuery(qs);
+      refreshPage(pageItems, gen);
+    }));
+    const libSelect = document.querySelector('#item-lib');
+    if (libSelect) libSelect.addEventListener('change', () => {
+      const qs = new URLSearchParams(location.search);
+      if (libSelect.value) { qs.set('library_id', libSelect.value); qs.delete('collection'); } else qs.delete('library_id');
+      pendingWallFocus = '#item-lib';
+      pushQuery(qs);
+      refreshPage(pageItems, gen);
+    });
+  };
+  if (waitForLibraries) bindLibraryFilters();
   const searchInput = document.querySelector('#item-search');
   searchInput.addEventListener('input', debounce(() => {
     // 切页或同页重建之后，旧搜索延时不能改URL或复活新观察器。
@@ -961,7 +1090,7 @@ async function pageItems() {
   document.querySelector('#wall').addEventListener('click', event => {
     const pendingCard = event.target.closest('[data-edit-pending]');
     if (pendingCard) {
-      void openMaintenanceDetail({ id: pendingCard.dataset.editPending }, true);
+      void openMaintenanceDetail({ id: pendingCard.dataset.editPending }, pendingCard.dataset.maintenance || true);
       return;
     }
     const selection = event.target.closest('[data-translate-select], .wall-select');
@@ -1023,7 +1152,23 @@ async function pageItems() {
     event.preventDefault();
     openCardMenu(target, { trigger: card.querySelector('[data-open]'), x: event.clientX, y: event.clientY });
   });
-  await loadWallPage();
+  const firstPage = loadWallPage();
+  if (view === 'movies' && !waitForLibraries) {
+    const state = wallState;
+    const filters = document.querySelector('#wall-library-filters');
+    // 搜索只更新列表，不替换筛选栏；换页或重建媒体墙才使这批筛选作废。
+    void loadLibraries().catch(() => null).then(result => {
+      if (gen !== pageGen || state !== wallState) return;
+      if (result === null) {
+        filters.innerHTML = '<span class="hint" role="status">暂时无法加载媒体库筛选</span>';
+      } else {
+        filters.hidden = !result.length;
+        filters.innerHTML = result.length ? libFilter(result) : '';
+        if (result.length) bindLibraryFilters();
+      }
+    });
+  }
+  await firstPage;
 }
 
 // reloadWall 只重置列表并重新拉取，保留筛选栏与搜索框焦点（搜索输入走此路径，避免整页重渲染打断输入）。
@@ -1052,35 +1197,40 @@ function reloadWall() {
 }
 
 // wallMaybeLoadMore 在哨兵接近视口时加载下一页（无限滚动）。
-function wallMaybeLoadMore() {
+function wallMaybeLoadMore(buffer = 600) {
   if (!wallState || wallState.loading || wallState.failed || wallState.done) return;
   const more = document.querySelector('#wall-more');
   if (!more) return;
-  if (more.getBoundingClientRect().top <= window.innerHeight + 600) loadWallPage();
+  if (more.getBoundingClientRect().top <= window.innerHeight + buffer) loadWallPage();
 }
 
 async function loadWallPage() {
   if (!wallState || wallState.loading || wallState.failed || wallState.done) return;
   wallState.loading = true;
   const gen = wallGen;
+  const { view, offset, pending, libraryID, entity, search, status, favorite, sort, order } = wallState;
+  const compactFirstPage = offset === 0 && view === 'movies' && !pending && !libraryID && !entity &&
+    !search && !status && !favorite && sort === 'datecreated' && order === 'desc';
   const more = document.querySelector('#wall-more');
   if (more) more.textContent = '加载中…';
   try {
     let data;
-    if (wallState.pending) {
-      const { search, sort, order, libraryID, offset, entity } = wallState;
-      const query = new URLSearchParams({ status: 'pending', search, sort, order, limit: WALL_PAGE_SIZE, offset });
+    if (pending) {
+      const query = new URLSearchParams({ status: pending, search, sort, order, limit: WALL_PAGE_SIZE, offset });
       if (libraryID) query.set('library_id', libraryID);
       if (entity) query.set(entity[0], entity[2]);
       data = await api('/items?' + query);
     } else {
-      const query = wallEmbyQuery(wallState);
+      const query = wallEmbyQuery(wallState, compactFirstPage ? 24 : WALL_PAGE_SIZE);
       const result = await embyRequest(embyUserPath() + '/Items?' + query.toString());
       data = { items: result.Items, total: result.TotalRecordCount };
     }
     if (!wallState || wallGen !== gen) return; // 已被新的搜索/筛选作废，丢弃过期响应
     wallState.total = data.total;
     const items = data.items || [];
+    if (wallState.pending === 'index_recovery') {
+      for (const item of items) item.maintenance = 'index_recovery';
+    }
     wallState.items.push(...items);
     wallState.offset += items.length;
     wallState.done = items.length === 0 || wallState.offset >= data.total;
@@ -1122,8 +1272,8 @@ async function loadWallPage() {
   } finally {
     if (wallState && wallGen === gen) {
       wallState.loading = false;
-      // 首屏未填满时继续加载，直到撑满视口。
-      wallMaybeLoadMore();
+      // 轻量首批只在未填满视口时续载，避免预取距离抵消首批缩减。
+      wallMaybeLoadMore(compactFirstPage ? 0 : undefined);
     }
   }
 }
@@ -1437,6 +1587,7 @@ function topOverlaySelector() {
 
 // 路由切换时按层级从上到下收起浮层，避免播放器/详情跨页残留。
 function closeOverlaysForNavigation() {
+  document.querySelector('#cover-preview-dialog[open]')?.close();
   if (overlayVisible('#update-overlay')) closeUpdateDialog();
   if (overlayVisible('#scrape-overlay')) closeScrapePreview();
   if (overlayVisible('#player-overlay')) closePlayer();
@@ -1505,7 +1656,7 @@ async function openMaintenanceDetail(item, edit = false) {
   overlayPush('#detail-overlay');
   let data;
   try {
-    data = await api(`/items/${item.id}/detail`);
+    data = await api(`/items/${item.id}/detail${edit === 'index_recovery' ? '?recovery=1' : ''}`);
   } catch (error) {
     if (!isCurrent()) return;
     document.querySelector('#detail-content').innerHTML = `<div class="detail-body"><p role="alert">${esc(error.message || error)}</p><button id="detail-retry" class="btn">重试加载</button></div>`;
@@ -1594,8 +1745,8 @@ async function openMaintenanceDetail(item, edit = false) {
             <button id="detail-edit-cancel" class="btn" type="button">取消</button>
             <span class="hint" style="margin:0">走标签级更新，NFO 里未建模的标签不会被丢弃。</span>
           </div>
-          <div id="detail-edit-recovery" class="field full" hidden></div>
         </form>
+        <div id="detail-edit-recovery" class="field full" hidden></div>
       </section>
 
       </div></details>
@@ -1639,7 +1790,7 @@ async function openMaintenanceDetail(item, edit = false) {
               <strong>${file.role === 'main' ? '主文件' : `分段 ${file.index - 1}`}</strong>
               <span class="mono">${esc(file.name)}</span>
               <span class="hint" style="margin:0">${esc(fmtSize(file.size))}</span>
-              ${file.probed ? '' : '<span class="badge pending">未探测</span>'}
+              ${file.source_changed ? '<span class="badge pending">源已变更，媒体信息已失效</span><button type="button" class="btn btn-sm" data-reprobe>重新探测影片</button>' : file.probed ? '' : '<span class="badge pending">未探测</span>'}
             </div>
             ${streamTable(file.streams)}
             <p class="detail-path mono">${esc(file.path)}</p>
@@ -1670,10 +1821,12 @@ async function openMaintenanceDetail(item, edit = false) {
   });
   const playBtn = document.querySelector('#detail-play');
   if (playBtn) playBtn.addEventListener('click', () => { closeDetail(); openPlayer(item); });
-  document.querySelector('#detail-probe').addEventListener('click', async () => {
+  const detailProbe = document.querySelector('#detail-probe');
+  detailProbe.addEventListener('click', async () => {
     await probeItem(m.id);
     if (isCurrent()) openMaintenanceDetail(item);
   });
+  detailDrawer.querySelectorAll('[data-reprobe]').forEach(button => button.addEventListener('click', () => detailProbe.click()));
   const artworkRoot = document.querySelector('#detail-artwork');
   if (artworkRoot && me?.is_admin) {
     if (typeof mountArtwork === 'function') {
@@ -1749,7 +1902,7 @@ async function openMaintenanceDetail(item, edit = false) {
       editSection.hidden = !editSection.hidden;
       editToggle.setAttribute('aria-expanded', String(!editSection.hidden));
     });
-    if (edit) {
+    if (edit === true || edit === 'unscraped') {
       editToggle.closest('details').open = true;
       editToggle.click();
     }
@@ -1818,6 +1971,21 @@ async function openMaintenanceDetail(item, edit = false) {
     gotoEntity(el.dataset.entityKey, el.dataset.entityValue);
   }));
   overlayFocusFirst('#detail-overlay');
+  if (edit === 'needs_attention') void openScrapePreview(m, metaTubeId);
+  if (edit === 'index_recovery') {
+    const panel = document.querySelector('#detail-edit-recovery');
+    editToggle.closest('details').open = true;
+    editSection.hidden = false;
+    editToggle.setAttribute('aria-expanded', 'true');
+    renderEditRecovery(panel, m.id, data, () => {
+      toast('索引恢复完成（手动录入）');
+      closeDetail();
+      refreshPage(pageItems, gen);
+    }, isCurrent);
+    // Recovery is not an edit; keep the old indexed fields out of the write path.
+    editForm.hidden = true;
+    panel.querySelector('[data-recover-edit]')?.focus();
+  }
 }
 
 // entityIdOf 生成与后端一致的虚拟实体 id（小写类型 + base64url 名称）。
@@ -1951,7 +2119,7 @@ async function pageFirewall() {
   }
   content.innerHTML = `
     <div id="firewall-blocklist"></div>
-    <section class="panel" aria-labelledby="firewall-login-title">
+    <section class="panel firewall-audit" aria-labelledby="firewall-login-title">
       <div class="panel-head"><h2 id="firewall-login-title">登录记录</h2><span class="hint" style="margin:0">只读 · 保留 90 天且最多 5 万条</span><button id="firewall-login-refresh" class="btn btn-sm" type="button">${icon('refresh')} 刷新</button></div>
       <form id="firewall-login-filter" class="field-grid audit-filter">
         <div class="field"><label for="firewall-login-ip">来源 IP（精确匹配）</label><input id="firewall-login-ip" type="text" inputmode="text" autocomplete="off" placeholder="IPv4 或 IPv6；留空为全部" value="${esc(firewallFilters.ip)}"></div>
@@ -1962,7 +2130,7 @@ async function pageFirewall() {
       <p id="firewall-login-error" role="alert" hidden></p>
       <div id="firewall-login-body"></div>
     </section>
-    <section class="panel" aria-labelledby="firewall-play-title">
+    <section class="panel firewall-audit" aria-labelledby="firewall-play-title">
       <div class="panel-head"><h2 id="firewall-play-title">播放记录</h2><span class="hint" style="margin:0">同一用户同一影片合并为一行 · 保留 90 天</span><button id="firewall-play-refresh" class="btn btn-sm" type="button">${icon('refresh')} 刷新</button></div>
       <div id="firewall-play-body"></div>
     </section>`;
@@ -2118,8 +2286,21 @@ async function pageSettings() {
   ]);
   if (gen !== pageGen) return; // 等待期间切走了页面，这次结果作废
   const keys = keyData.items || [];
+  const recoveryCount = (recovery.items || []).length;
+  const primary = [['account', '账户与安全'], ['users', '用户与授权'], ['notifications', '通知']];
+  const maintenance = [['logs', '日志与保留'], ['cache', '图片缓存'], ['collection', '合集封面']];
+  if (recoveryCount) primary.push(['recovery', `索引恢复（${recoveryCount}）`]);
+  else maintenance.push(['recovery', '索引恢复']);
+  const categoryButtons = categories => categories.map(([key, label]) => `<button type="button" class="btn" data-settings-category="${key}" aria-pressed="${key === settingsCategory}">${esc(label)}</button>`).join('');
   content.innerHTML = `
-    <nav class="settings-nav" aria-label="设置分类">${[['account', '账户与安全'], ['users', '用户与授权'], ['notifications', '通知'], ['logs', '日志与保留'], ['cache', '图片缓存'], ['collection', '合集封面'], ['recovery', '索引恢复' + ((recovery.items || []).length ? '（' + recovery.items.length + '）' : '')]].map(([key, label]) => `<button type="button" class="btn" data-settings-category="${key}" aria-pressed="${key === 'account'}">${esc(label)}</button>`).join('')}</nav>
+    <div class="settings-layout"><div class="settings-workspace">
+    <nav class="settings-nav" aria-label="设置分类">
+      ${categoryButtons(primary)}
+      <details class="settings-maintenance"${maintenance.some(([key]) => key === settingsCategory) ? ' open' : ''}>
+        <summary>维护设置</summary>
+        <div class="settings-maintenance-links">${categoryButtons(maintenance)}</div>
+      </details>
+    </nav>
     <div class="settings-category" data-settings-panel="account">
     <section class="panel">
       <div class="panel-head"><h2>登录会话</h2></div>
@@ -2140,7 +2321,7 @@ async function pageSettings() {
 
     <div class="settings-category" data-settings-panel="users" hidden>
     <section class="panel" aria-labelledby="users-title">
-      <div class="panel-head"><h2 id="users-title">用户管理</h2><span class="hint" style="margin:0">共 ${esc(String((users.users || []).length))} 个账户 · 媒体库默认无授权</span></div>
+      <div class="panel-head"><h2 id="users-title">用户管理</h2><span class="hint" style="margin:0">共 ${esc(String((users.users || []).length))} 个账户</span></div>
       <div class="table-wrap" tabindex="0" role="region" aria-label="用户管理"><table class="user-table">
         <caption class="sr-only">用户管理</caption>
         <thead><tr><th scope="col">账户</th><th scope="col">角色</th><th scope="col">最后登录</th><th scope="col">媒体库授权</th><th scope="col" class="user-actions-head">操作</th></tr></thead>
@@ -2249,7 +2430,7 @@ async function pageSettings() {
     </section>
     </div>
 
-    </div>`;
+    </div></div>`;
   mountSettingsCategories(content);
   const logHost = document.querySelector('#log-settings');
   void mountLogSettings(logHost, api, () => gen === pageGen && logHost.isConnected);
@@ -2414,6 +2595,25 @@ let tasksPoll = null;
 function stopTasksPolling() { if (tasksPoll) { clearTimeout(tasksPoll); tasksPoll = null; } }
 
 // 任务结果是各执行器自己的 JSON；这里只呈现常见计数，未知形状保留原文摘要。
+function scanLibrarySummary(items) {
+  const reasons = {
+    empty_inventory: '目录为空，请先检查媒体盘是否挂载',
+    incomplete_inventory: '文件清单不完整，请检查跳过的文件',
+    scan_error: '扫描未完成，请检查挂载、目录权限和任务错误',
+    not_attempted: '前一媒体库扫描失败，本库未扫描'
+  };
+  return `<ul class="scan-library-results">${items.map(item => {
+    const query = new URLSearchParams({ library_id: item.library_item_id, status: 'pending' });
+    const cleanup = item.cleanup_performed ? '已执行缺失索引清理检查' : `未执行缺失索引清理：${reasons[item.cleanup_reason] || '清理结果未确认'}`;
+    return `<li><strong>${esc(item.name)}</strong> · 新增 ${esc(item.added)} · 索引更新 ${esc(item.updated)} · 删除 ${esc(item.deleted)}
+      ${item.source_updated ? ` · 播放源变更 ${esc(item.source_updated)}` : ''}
+      ${item.materials_updated ? ` · 仅资料更新 ${esc(item.materials_updated)}` : ''}
+      ${item.unknown_updated ? ` · 原因未判定 ${esc(item.unknown_updated)}` : ''}
+      ${item.added_pending ? ` · <a href="?${esc(query.toString())}#items">新增待处理 ${esc(item.added_pending)}（查看本库待处理）</a>` : ''}
+      <br><span class="hint">${esc(cleanup)}</span></li>`;
+  }).join('')}</ul>`;
+}
+
 function taskResultText(result) {
   if (!result || typeof result !== 'object') return '—';
   const parts = [];
@@ -2434,7 +2634,7 @@ async function pageTasks() {
   let items = [], running = false, historyError = false;
 
   content.innerHTML = `
-    <section class="panel">
+    <section class="panel task-records">
       <div class="panel-head"><h2>任务记录</h2>
         <div class="panel-actions">
           <select id="task-type" aria-label="任务类型"><option value="">全部类型</option>${Object.entries(TASK_TYPE_TEXT).map(([value, text]) => `<option value="${esc(value)}">${esc(text)}</option>`).join('')}</select>
@@ -2464,7 +2664,7 @@ async function pageTasks() {
               <td data-label="状态"><span class="badge ${esc(item.status)}">${esc(RUN_STATUS_TEXT[item.status] || item.status)}</span></td>
               <td class="mono" data-label="开始时间">${esc(fmtTime(item.started_at))}</td>
               <td class="mono" data-label="结束时间">${esc(fmtTime(item.ended_at))}</td>
-              <td data-label="结果">${esc(taskResultText(item.result))}</td>
+              <td data-label="结果">${esc(taskResultText(item.result))}${item.result?.library_results?.length ? `<details><summary>按媒体库查看</summary>${scanLibrarySummary(item.result.library_results)}</details>` : ''}</td>
               <td class="mono" data-label="错误">${esc(item.error || '—')}</td>
             </tr>`).join('')}</tbody>
         </table></div>`
@@ -2509,7 +2709,7 @@ async function pageScrape() {
   const libOptions = libraries.map(lib => `<option value="${esc(lib.Id)}">${esc(lib.Name)}</option>`).join('');
 
   content.innerHTML = `
-    <div class="scrape-tools-grid">
+    <div class="scrape-layout"><div class="scrape-tools-grid">
     <div class="scrape-operation-stack" role="group" aria-label="刮削与头像">
     <section class="panel" id="scrape-run-card">
       <div class="panel-head"><h2>元数据刮削</h2>
@@ -2524,17 +2724,19 @@ async function pageScrape() {
       <p class="hint">批量与定时为全自动：遇到「非番号精确命中」会跳过并标记「待人工确认」，可在媒体墙按刮削结果筛出后逐条手动处理。</p>
     </section>
 
-    <section class="panel" id="avatar-card" aria-labelledby="avatar-card-title">
-      <div class="panel-head"><h2 id="avatar-card-title">补演员头像</h2></div>
-      <p class="hint">仅补缺失头像，使用 MetaTube。与影片刮削共用执行通道，不能同时运行；进度在下方统一展示。</p>
+    <details class="panel disclosure" id="avatar-card">
+      <summary class="disclosure-summary">补演员头像</summary>
+      <div class="disclosure-body">
+      <p class="hint">使用 MetaTube 补缺失头像，不能与影片刮削同时运行。进度在下方查看。</p>
       <form id="avatar-form" class="field-grid">
         <div class="field"><label for="avatar-library">媒体库范围</label><select id="avatar-library"><option value="0">全部媒体库</option>${libOptions}</select></div>
         <div class="field"><label for="avatar-limit">演员数量上限（0 为不限）</label><input id="avatar-limit" type="number" min="0" max="100000" step="1" value="0"></div>
         <div class="form-foot"><button type="submit" id="avatar-start" class="btn" disabled>${icon('plus')}<span>补演员头像</span></button></div>
       </form>
-    </section>
+      </div>
+    </details>
     </div>
-    <section class="panel" id="translation-card"><h2>独立翻译任务</h2><p class="hint">以下按钮只手动执行一次，不创建自动调度。也可在<a href="#scheduled">计划任务</a>保存独立翻译配置：不勾选参与调度，随后随时点击“执行”；需要定时再明确启用。翻译服务连接在下方配置卡中设置。</p><div class="field-grid">
+    <section class="panel" id="translation-card"><h2>独立翻译任务</h2><p class="hint">此处只执行一次。需要定时运行，请在<a href="#scheduled">计划任务</a>配置并启用调度；翻译连接在本页下方设置。</p><div class="field-grid">
     <div class="field"><label for="translate-library">范围</label><select id="translate-library"><option value="0">全部媒体库（启动前需确认）</option>${(libs.items || []).map(lib => `<option value="${esc(lib.Id)}">${esc(lib.Name)}</option>`).join('')}</select></div>
     <div class="field"><label for="translate-limit">数量上限（0 为不限）</label><input id="translate-limit" type="number" min="0" max="100000" step="1" value="0"></div></div>${translationWidget('translate-task')}</section>
       <section id="scrape-progress" class="panel scrape-shared-progress" aria-label="刮削与头像共用任务进度" hidden>
@@ -2591,7 +2793,7 @@ async function pageScrape() {
           <span class="hint" style="margin:0">保存后无需重启；密钥留空表示不修改。</span>
         </div>
       </form>
-    </div></details></div>`;
+    </div></details></div></div>`;
   const translationRoot = document.querySelector('#translate-task');
   mountTranslation(translationRoot, () => ({ library_id: Number(document.querySelector('#translate-library').value), limit: Number(document.querySelector('#translate-limit').value) }), () => document.querySelector('#translate-task') === translationRoot);
 
@@ -3312,9 +3514,10 @@ function scheduledElapsed(startedAt) {
 // must survive a name/cron change. A type change starts a fresh parameter set.
 function scheduledFormParams(kind, editing, stored, visible) {
   const params = editing && editing.type === kind ? { ...stored } : {};
-  params.library_id = visible.library_id;
+  if (kind === 'cover_collection') delete params.library_id;
+  else params.library_id = visible.library_id;
   if (kind === 'scan') {
-    const mode = visible.mode ?? params.mode ?? 'full';
+    const mode = visible.mode ?? params.mode ?? 'incremental';
     if (!['full', 'incremental'].includes(mode)) throw new Error('请选择有效的扫描模式');
     params.mode = mode;
   }
@@ -3419,6 +3622,7 @@ async function pageScheduled() {
   const types = data.types || {};
   const libraries = libs.items || [];
   const editing = scheduledEditId ? items.find(item => item.id === scheduledEditId) : null;
+  const newScan = !editing && new URLSearchParams(location.search).get('new') === 'scan' && Object.hasOwn(types, 'scan');
   // 编辑时回填参数；参数在库里是 JSON 文本。
   let params = {}, paramsReadable = true;
   if (editing) {
@@ -3440,8 +3644,10 @@ async function pageScheduled() {
   const scheduledActions = item => `<div class="row-actions">
               <button class="btn btn-sm" data-role="run" data-id="${esc(item.id)}" title="${item.running ? '任务正在执行' : '立即执行一次'}"${item.running ? ' disabled' : ''}>${icon('play')}<span>执行</span></button>
               <button class="btn btn-sm" data-role="stop" data-id="${esc(item.id)}" title="${scheduledStopSupported(item) ? '停止本次执行' : '该任务类型不支持中途停止'}"${item.running && scheduledStopSupported(item) ? '' : ' hidden'}>${icon('x')}<span>停止</span></button>
-              <button class="btn btn-sm" data-role="edit" data-id="${esc(item.id)}">编辑</button>
-              <button class="icon-btn danger" data-role="del" data-id="${esc(item.id)}" title="删除">${icon('trash')}</button>
+              <details class="scheduled-actions-more disclosure"><summary data-scheduled-manage="${esc(item.id)}" aria-label="管理任务：${esc(item.name)}">管理</summary>
+                <div class="row-actions"><button class="btn btn-sm" data-role="edit" data-id="${esc(item.id)}">编辑</button>
+                <button class="btn btn-sm btn-danger" data-role="del" data-id="${esc(item.id)}">删除</button></div>
+              </details>
             </div>`;
   const scheduledRow = item => `<tr>
             <td data-label="名称"><strong class="title">${esc(item.name)}</strong></td>
@@ -3474,7 +3680,7 @@ async function pageScheduled() {
     </section>
 
 
-    <details class="panel disclosure" id="scheduled-editor"${editing ? ' open' : ''}>
+    <details class="panel disclosure" id="scheduled-editor"${editing || newScan ? ' open' : ''}>
       <summary class="disclosure-summary">${editing ? '编辑计划任务' : '新建计划任务'}</summary>
       <div class="disclosure-body">
       <div class="panel-head">
@@ -3487,14 +3693,14 @@ async function pageScheduled() {
           <input id="s-name" placeholder="如 夜间扫库" required value="${esc(editing ? editing.name : '')}"></div>
         <div class="field"><label for="s-type">任务类型 *</label>
           <select id="s-type">${Object.entries(types).map(([key, text]) =>
-            `<option value="${esc(key)}"${editing && editing.type === key ? ' selected' : ''}>${esc(text)}</option>`).join('')}</select></div>
+            `<option value="${esc(key)}"${(editing?.type || (newScan ? 'scan' : '')) === key ? ' selected' : ''}>${esc(text)}</option>`).join('')}</select></div>
         <div class="field"><label for="s-cron">cron 表达式 *</label>
           <input id="s-cron" class="mono" placeholder="0 3 * * *" required value="${esc(editing ? editing.cron : '')}"></div>
         <div class="field" data-show="library"><label for="s-lib">媒体库</label>
           <select id="s-lib"><option value="0">全部媒体库</option>${libOptions}</select></div>
         <div class="field" data-show="scan"><label for="s-scan-mode">扫描模式</label>
-          <select id="s-scan-mode"><option value="full">全量重建（兼容旧计划）</option><option value="incremental">增量扫描（只重建变化组）</option></select>
-          <p class="hint">两种模式都会完整枚举目录。无模式的旧计划按全量执行；重建索引不使用此参数。</p></div>
+          <select id="s-scan-mode"><option value="incremental">增量扫描（只重建变化组）</option><option value="full">全量扫描（重建全部分组）</option></select>
+          <p class="hint">两种模式都会完整枚举目录。未指定模式时使用增量扫描；重建索引不使用此参数。</p></div>
         <div class="field" data-show="probe"><label for="s-status">影片状态</label>
           <select id="s-status">
             <option value="success">可播放</option>
@@ -3534,7 +3740,7 @@ async function pageScheduled() {
   // 按任务类型显示相关参数：重建索引不需要参数，探测才有状态/范围。
   function syncParams() {
     const kind = typeEl.value;
-    document.querySelectorAll('[data-show="library"]').forEach(el => { el.hidden = kind === 'reindex'; });
+    document.querySelectorAll('[data-show="library"]').forEach(el => { el.hidden = kind === 'reindex' || kind === 'cover_collection'; });
     document.querySelectorAll('[data-show="scan"]').forEach(el => { el.hidden = kind !== 'scan'; });
     document.querySelectorAll('[data-show="probe"]').forEach(el => { el.hidden = kind !== 'probe'; });
     document.querySelectorAll('[data-show="translate"]').forEach(el => { el.hidden = kind !== 'translate'; });
@@ -3571,8 +3777,8 @@ async function pageScheduled() {
     document.querySelector('#s-only-missing').checked = true;
   }
   if (editing?.type === 'scan') {
-    document.querySelector('#s-scan-mode').value = params.mode === undefined ? 'full' : params.mode;
-    if (!['full', 'incremental'].includes(params.mode === undefined ? 'full' : params.mode)) {
+    document.querySelector('#s-scan-mode').value = params.mode === undefined ? 'incremental' : params.mode;
+    if (!['full', 'incremental'].includes(params.mode === undefined ? 'incremental' : params.mode)) {
       paramsReadable = false;
       document.querySelector('#sched-submit').disabled = true;
       const warning = document.querySelector('#sched-conflict');
@@ -3614,7 +3820,7 @@ async function pageScheduled() {
     document.querySelector(scheduledFocus)?.focus(); scheduledFocus = null;
   }
   if (document.querySelector('#sched-cancel')) {
-    document.querySelector('#sched-cancel').addEventListener('click', () => { scheduledFocus = `[data-role="edit"][data-id="${editing.id}"]`; scheduledEditId = null; refreshPage(pageScheduled, gen); });
+    document.querySelector('#sched-cancel').addEventListener('click', () => { scheduledFocus = `[data-scheduled-manage="${editing.id}"]`; scheduledEditId = null; refreshPage(pageScheduled, gen); });
   }
   document.querySelector('#sched-refresh').addEventListener('click', pageScheduled);
   document.querySelector('#sched-layout').addEventListener('change', event => {
@@ -3677,7 +3883,7 @@ async function pageScheduled() {
         if (gen !== pageGen || render !== scheduledRender || token !== identity || localStorage.getItem('emby_token') !== identity) return;
         toast(`计划任务「${body.name}」已创建`);
       }
-      scheduledFocus = editing ? `[data-role="edit"][data-id="${editing.id}"]` : '#scheduled-editor > summary';
+      scheduledFocus = editing ? `[data-scheduled-manage="${editing.id}"]` : '#scheduled-editor > summary';
       refreshPage(pageScheduled, gen);
     } catch (e) {
       if (gen !== pageGen || render !== scheduledRender || token !== identity || localStorage.getItem('emby_token') !== identity) return;
@@ -4110,7 +4316,7 @@ const scanDetail = document.querySelector('#scan-progress-detail');
 const scanClose = document.querySelector('#scan-progress-close');
 let scanTimer = null;
 let scanSubmitting = false;
-var scanBlocked = false; // 全局扫描按钮移除后，仍用同一状态阻止并发/状态未知时的行内提交。
+var scanBlocked = false; // 全部扫描和单库扫描共用同一提交门。
 let scanObservation = 0;
 // R2：首读历史终态不是通知；运行身份用 instance_id+run_id 识别，
 // 不比较秒级时间戳，也不在重启后把重新编号的 task_id 当同一轮运行。
@@ -4176,10 +4382,16 @@ function renderScanProgress(p) {
   if (!p || (!p.running && !p.finished_at)) { scanPanel.hidden = true; scanClose.hidden = true; return; }
   scanPanel.hidden = false;
   const hasFailure = p.error || p.failed || p.incomplete;
-  scanClose.hidden = p.running || !hasFailure;
+  const summary = !p.running && p.library_results?.length ? p.library_results : null;
+  scanClose.hidden = p.running || (!hasFailure && !summary);
+  const summaryBox = document.querySelector('#scan-library-summary');
+  if (summaryBox) {
+    summaryBox.hidden = !summary;
+    summaryBox.innerHTML = summary ? scanLibrarySummary(summary) : '';
+  }
   const lib = p.libraries > 1 ? `${p.library_name || '媒体库'}（${p.library_index}/${p.libraries}）` : (p.library_name || '媒体库');
   const title = p.running ? `正在扫描 ${lib}`
-    : `${hasFailure ? '扫描结束（存在错误）' : '扫描完成'} ${lib}`;
+    : `${hasFailure ? '扫描结束（存在错误）' : '扫描完成'} ${summary?.length > 1 ? `${summary.length} 个媒体库` : lib}`;
   if (scanTitle.textContent !== title) scanTitle.textContent = title;
   const groupMode = p.mode === 'incremental' || p.mode === 'full';
   const { total, done, percent } = progressCounts(groupMode && Number.isFinite(p.groups_total) && Number.isFinite(p.groups_done)
@@ -4193,7 +4405,7 @@ function renderScanProgress(p) {
   const parts = [];
   if (groupMode) {
     parts.push(p.mode === 'incremental' ? '增量扫描' : '全量重建');
-    parts.push(`未变化 ${p.unchanged_groups || 0}`, `新增 ${p.added || 0}`, `更新 ${p.updated || 0}`, `删除 ${p.deleted || 0}`);
+    parts.push(`未变化 ${p.unchanged_groups || 0}`, `新增 ${p.added || 0}`, `索引更新 ${p.updated || 0}`, `删除 ${p.deleted || 0}`);
     if (p.cleanup_performed) parts.push('已完成缺失索引清理检查');
     else if (!p.running) parts.push('未执行缺失索引清理（保留原索引）');
     if (p.incomplete) parts.push('未完成：部分成果已保留，请核对错误后重试');
@@ -4283,7 +4495,7 @@ function startScanPolling() {
           localStorage.getItem('emby_token') === pending.identity &&
           pages[location.hash.replace('#', '')] === pageItems) reloadWall();
       stopScanPolling();
-      if (p.finished_at && !p.failed && !p.error && !p.incomplete) {
+      if (p.finished_at && !p.failed && !p.error && !p.incomplete && !p.library_results?.length) {
         const observation = scanObservation;
         scanHideTimer = setTimeout(() => {
           if (observation !== scanObservation || scanSubmitting || scanTimer) return;
@@ -4315,7 +4527,7 @@ async function runScan(libraryId) {
   startScanPolling();
   try {
     // 异步入口：202 只代表任务已排队，进度与计数由 /scan/progress 观察器呈现。
-    // 全局模式下拉已移除：行内入口固定增量，全量重建改走计划任务/接口显式参数。
+    // 全部扫描表示范围为所有媒体库；手动入口仍固定增量。
     const url = `/tasks/scan?library_id=${encodeURIComponent(libraryId ?? '')}&mode=incremental`.replace('library_id=&', '');
     const accepted = await api(url, { method: 'POST' });
     if (scanWallRefresh !== pending || pending.identity !== token || localStorage.getItem('emby_token') !== pending.identity) return;
@@ -4688,7 +4900,7 @@ async function boot() {
     scanClose.hidden = true;
     setScanBusy(false);
   });
-  window.addEventListener('scroll', wallMaybeLoadMore, { passive: true });
+  window.addEventListener('scroll', () => wallMaybeLoadMore(), { passive: true });
   document.querySelector('#player-close').addEventListener('click', closePlayer);
   document.querySelector('#player-overlay').addEventListener('click', event => {
     if (event.target.id === 'player-overlay') closePlayer();

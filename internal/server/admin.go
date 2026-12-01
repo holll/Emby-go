@@ -53,9 +53,10 @@ func (a *App) adminLibraries(c *gin.Context) {
 	for _, lib := range v {
 		// 封面 URL 由后端拼好：库封面的图片端点按「外部库 id」取图，让前端自己拼
 		// 容易踩内/外部 id 的差别。空串表示该库当前没有可用封面。
-		cover := ""
-		if a.libraryCoverPath(lib) != "" {
+		cover, coverTag := "", ""
+		if path := a.libraryCoverPath(lib); path != "" {
 			cover = "/Items/" + externalLibraryID(lib.ID) + "/Images/Primary"
+			coverTag = a.posterTag(path)
 		}
 		items = append(items, gin.H{
 			"Id":                      lib.ID,
@@ -63,6 +64,7 @@ func (a *App) adminLibraries(c *gin.Context) {
 			"Path":                    lib.Path,
 			"count":                   counts[lib.ID],
 			"cover":                   cover,
+			"cover_tag":               coverTag,
 			"sprite_interval_seconds": intervals[lib.ID],
 		})
 	}
@@ -206,6 +208,10 @@ func (a *App) startTask(kind string) int64 {
 }
 
 func (a *App) finishTask(id int64, err error) {
+	a.finishTaskWithResult(id, err, "")
+}
+
+func (a *App) finishTaskWithResult(id int64, err error, result string) {
 	a.taskMu.Lock()
 	defer a.taskMu.Unlock()
 	for i := range a.tasks {
@@ -217,14 +223,14 @@ func (a *App) finishTask(id int64, err error) {
 		if err != nil {
 			a.tasks[i].Status, a.tasks[i].Error = "failed", err.Error()
 			slog.Error("任务失败", "task_id", id, "type", a.tasks[i].Type, "error", err)
-			if e := a.db.FinishTaskRecord(id, "failed", now, err.Error(), ""); e != nil {
+			if e := a.db.FinishTaskRecord(id, "failed", now, err.Error(), result); e != nil {
 				slog.Warn("任务摘要素更新失败", "task_id", id, "error", e)
 			}
 			return
 		}
 		a.tasks[i].Status = "success"
 		slog.Info("任务成功", "task_id", id, "type", a.tasks[i].Type)
-		if e := a.db.FinishTaskRecord(id, "success", now, "", ""); e != nil {
+		if e := a.db.FinishTaskRecord(id, "success", now, "", result); e != nil {
 			slog.Warn("任务摘要素更新失败", "task_id", id, "error", e)
 		}
 		return
@@ -455,7 +461,16 @@ func (a *App) scanLibraries(libraryID, taskID int64, mode scanner.ScanMode, allo
 	// nfoOwner 会永久停留在 "scan"，此后探测/刮削全部被拒（需要重启才能恢复）。
 	result := scanner.Result{Mode: string(mode)}
 	var scanErr error
-	defer func() { a.endScan(scanErr) }()
+	defer func() {
+		a.scanMu.Lock()
+		a.scanStatus.LibraryResults = result.LibraryResults
+		a.scanMu.Unlock()
+		a.endScan(scanErr)
+	}()
+	result.LibraryResults = make([]scanner.LibraryResult, len(selected))
+	for index, library := range selected {
+		result.LibraryResults[index] = scanner.LibraryResult{LibraryID: library.ID, LibraryItemID: externalLibraryID(library.ID), Name: library.Name, CleanupReason: "not_attempted"}
+	}
 	for index, library := range selected {
 		a.setScanLibrary(index+1, library)
 		slog.Info("正在扫描媒体库", "library_id", library.ID, "name", library.Name, "path", library.Path)
@@ -464,6 +479,24 @@ func (a *App) scanLibraries(libraryID, taskID int64, mode scanner.ScanMode, allo
 		// Merge first: a failed library may still have committed earlier groups,
 		// and those counts must survive into the partial result.
 		result.Merge(current)
+		if len(current.RefreshTags) > 0 {
+			a.invalidateImageTag(current.RefreshTags...)
+		}
+		entry := &result.LibraryResults[index]
+		entry.Added, entry.AddedPending = current.Added, current.AddedPending
+		entry.Updated, entry.Deleted = current.Updated, current.Deleted
+		entry.UpdateReasons = current.UpdateReasons
+		entry.CleanupPerformed = current.CleanupPerformed
+		switch {
+		case current.CleanupPerformed:
+			entry.CleanupReason = ""
+		case errors.Is(err, scanner.ErrReconcileBlocked):
+			entry.CleanupReason = "empty_inventory"
+		case err != nil:
+			entry.CleanupReason = "scan_error"
+		default:
+			entry.CleanupReason = "incomplete_inventory"
+		}
 		if err != nil {
 			slog.Error("媒体库扫描失败", "library", library.Name, "error", err,
 				"added", current.Added, "updated", current.Updated, "deleted", current.Deleted)

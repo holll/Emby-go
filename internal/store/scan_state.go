@@ -48,10 +48,11 @@ const ScanNFONotePrefix = "[NFO 不可读] "
 
 // ScanGroupCommitResult reports the business rows touched by one group commit.
 type ScanGroupCommitResult struct {
-	MovieIDs map[string]int64
-	Added    int
-	Updated  int
-	Deleted  int
+	MovieIDs     map[string]int64
+	Added        int
+	AddedPending int
+	Updated      int
+	Deleted      int
 }
 
 // ScanMovieEvidence is the part of a movie row that can prove an unchanged
@@ -257,11 +258,11 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 					return err
 				}
 			}
-			id, err := upsertMovieTx(tx, entry.Movie, entry.Size, entry.Mtime)
+			id, err := upsertMovieTx(tx, entry.Movie, entry.Size, entry.Mtime, false)
 			if err != nil {
 				return err
 			}
-			if err := replaceActorsTx(tx, id, entry.Actors); err != nil {
+			if err := updateScanActorsTx(tx, id, entry.Actors); err != nil {
 				return err
 			}
 			if err := refreshFeaturesTx(tx, id); err != nil {
@@ -283,6 +284,9 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 				result.Updated++
 			} else {
 				result.Added++
+				if entry.Movie.Status == "pending" {
+					result.AddedPending++
+				}
 			}
 			result.MovieIDs[entry.Movie.SourcePath] = id
 		}
@@ -384,6 +388,42 @@ func updateManualScanStructureTx(tx *sql.Tx, id int64, entry ScanGroupMovie) (bo
 	}
 	n, err := result.RowsAffected()
 	return n > 0, err
+}
+
+// updateScanActorsTx compares normalized names and explicitly supplied avatars.
+// Empty avatar input preserves the shared actor's existing URL.
+func updateScanActorsTx(tx *sql.Tx, id int64, actors []ActorRef) error {
+	want := make(map[string]string, len(actors))
+	for _, actor := range actors {
+		if name := strings.TrimSpace(actor.Name); name != "" {
+			url := strings.TrimSpace(actor.AvatarURL)
+			if _, exists := want[name]; !exists || url != "" {
+				want[name] = url
+			}
+		}
+	}
+	rows, err := tx.Query(`SELECT ma.actor_name, COALESCE(a.avatar_url,'') FROM movie_actors ma JOIN actors a ON a.name=ma.actor_name WHERE ma.movie_id=?`, id)
+	if err != nil {
+		return err
+	}
+	count, changed := 0, false
+	for rows.Next() {
+		var name, url string
+		if err := rows.Scan(&name, &url); err != nil {
+			rows.Close()
+			return err
+		}
+		expected, ok := want[name]
+		changed = changed || !ok || expected != "" && expected != url
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if changed || count != len(want) {
+		return replaceActorsTx(tx, id, actors)
+	}
+	return nil
 }
 
 // preserveIndexedMetadataTx follows the file for a row whose sidecar exists but

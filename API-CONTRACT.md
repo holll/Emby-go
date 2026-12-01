@@ -187,8 +187,11 @@
 - 手动扫描可显式提供 `allow_empty_removal=true|false|1|0`；其他值返回 400。已有索引的库突然枚举为空时默认阻止清理，只有明确确认才可继续。确认不绕过读取、取消、库配置、根目录或根标识健康检查。
 - 可选高级参数 `root_marker_path` / `root_marker_sha256` 必须成对提供：前者为库根下的相对文件路径，后者为预期内容的 64 位十六进制 SHA-256。标识文件只读且不自动创建；必须在解析符号链接后仍位于库根内，内容最多 64 KiB。缺失、越界、不匹配或扫描中变化使清单不完整，禁止清理。未配置标识时，根目录身份和空库检查不能识别所有远程挂载部分掉线。
 - 任务失败仍保留已提交组的部分 `result`。结果附加 `mode`、`groups_total/groups_done`、`unchanged_groups`、`added/updated/deleted`、`index_changed`、`incomplete`、`cleanup_performed`、`unreadable_nfo` 等字段；`cleanup_performed=true` 表示完成清理检查，不代表必有删除。后续失败不撤销已提交组；有业务提交仍使缓存失效，无变化扫描不推进内容版本。
+- 扫描结果与终态进度附加 `library_results`，依请求次序列出内部 `library_id`、Emby `library_item_id`、名称 `name`、提交后的 `added/added_pending/updated/deleted` 和 `cleanup_performed`。未清理时附 `cleanup_reason`：`empty_inventory`（空库保护）、`incomplete_inventory`（清单不完整）、`scan_error`（扫描出错）、`not_attempted`（此前的库失败，本库未尝试）。新增待处理计数只统计本次新建的 pending 影片，不含更新或无变化的条目。
+- `updated` 仍指已有影片所属分组的索引刷新，不等同于换源。扫描结果与逐库摘要按已提交分组归因：`source_updated`（实际读取的 STRM 链接或分段构成变化，优先于资料变化）、`materials_updated`（播放源签名相同，NFO 或被选中的图片发生变化）、`unknown_updated`（没有可比较的基线或没有明确变更原因）；三项合计为 `updated`。旧基线不会因此强制重建，其首个实际变化可能归入未判定。跳过判定和探测失效仍使用 STRM 完整内容哈希；同值扫描不重写影片行或未变的演员／特征，仍提交所需基线并使同路径图片更新可见。
 - `unreadable_nfo` 统计「NFO 文件存在但解析失败」的条目数（非 `.strm` 读失败）。这类条目**不是**删除指令：已索引的行保留原元数据、演员与可见状态，只跟随文件刷新文件派生列，失败原因写入该影片的 `last_scrape_error`（前缀 `[NFO 不可读]`）；从未索引过的源仍按 pending 入库并带同样原因。NFO 修好后下一次扫描自动恢复并清除该备注。
-- 应用内 `scan` 计划支持 `params.mode` 及上述成对根标识参数；旧计划缺省为 incremental（11000+ 库默认增量）。未知参数与 ETag 条件修改继续保留；计划中的 `allow_empty_removal` 不隐式授权空库删除。前端不创建或启用额外计划；任务摘要持久化在库（§4.12），但执行状态只在进程内，重启不恢复、不补跑。
+- 应用内 `scan` 计划支持 `params.mode` 及上述成对根标识参数；旧计划缺省为 incremental（11000+ 库默认增量）。未知参数与 ETag 条件修改继续保留；计划中的 `allow_empty_removal` 不隐式授权空库删除。媒体库页的「全部扫描」提交不带库 ID 的增量任务，「设置定时扫描」仅打开预选表单，不自动创建或启用计划。定时扫描的任务摘要也保留逐库结果（§4.12）；执行状态只在进程内，重启不恢复、不补跑。
+- 计划任务 `cover_library` 支持 `params.library_id`（缺省或 0 为全部库），`cover_collection` 不接受参数（处理所有符合阈值的合集）。两类都只应用拼贴，不覆盖自定义封面；和手动及扫描后的自动生成共用同一任务槽，忙时跳过，结束后才记录执行结果。
 
 ### 4.5 MetaTube 手动识别（刮削预览）
 
@@ -292,7 +295,7 @@
 - Unix 为新进程组，取消、超时或输出超限终止同组子进程，直接子进程正常退出后也清理仍留在同组的后代；非 Unix 只保证直接子进程终止。继承管道有最多额外 1 秒的 WaitDelay 收尾预算，不把该收尾伪称已包含于 60/15 秒，也不保证 OS 不可中断 I/O、主动脱离进程组的后代或远端服务硬实时停止。
 - YAML 保留历史兼容语义（不因旧配置新增启动拒绝）：`probe_timeout_seconds <= 0` 默认 60，正值上限 60；`probe_concurrency <= 0` 默认 2，正值上限 2，1 仍为单 worker。共享子进程名额覆盖批量与单条/校验，不只约束批量 worker 数。更高旧值仍加载、按有效上限执行。
 - HTTP/批量保留现有失败与取消映射：单条所有目标失败仍 502，有其它成功目标仍 200 并列 failures；批量失败仍用 `FFPROBE_FAILED` 计数/诊断，取消不假称成功。单次执行失败不写本目标的输出，但不撤销其它已成功目标；不承诺整个请求零写入。该执行边界不保证进程总内存或输入流量；媒体信息 JSON 的独立读取规则见下文。实现、验证证据及运行/交叉编译覆盖限制见台账 §39。
-- 媒体探测结果绑定探测开始时对应 STRM **完整原始内容的 SHA-256**：JSON 记录 `source_hash`，主文件 NFO 的探测块记录 `<probehash>`。读取媒体技术参数时重新验证，不以 mtime 或已编码 DTO 缓存代替校验。指纹不符时不返回旧轨道、媒体体积和探测片长；独立的 NFO `<runtime>`、已保存的播放位置不受影响，观看百分比按仍有效的片长计算。分段不借用主文件的探测结果。既有无指纹记录仅在记录的直链仍匹配时可用；无探测标记的外部 NFO 仍照常读取。失效不会删除文件、自动联网探测或阻断 302 播放；下次手动探测或批量补缺可更新结果。
+- 媒体探测结果绑定探测开始时对应 STRM **完整原始内容的 SHA-256**：JSON 记录 `source_hash`，主文件 NFO 的探测块记录 `<probehash>`。读取媒体技术参数时重新验证，不以 mtime 或已编码 DTO 缓存代替校验。指纹不符时不返回旧轨道、媒体体积和探测片长；独立的 NFO `<runtime>`、已保存的播放位置不受影响，观看百分比按仍有效的片长计算。分段不借用主文件的探测结果。既有无指纹记录仅在记录的直链仍匹配时可用；无探测标记的外部 NFO 仍照常读取。失效不会删除文件、自动联网探测或阻断 302 播放；下次手动探测或批量补缺可更新结果。管理详情的 `files[].source_changed` 只在当前 STRM 可读且与已有探测绑定不匹配时返回 `true`，按主文件和分段独立判断；旁文件缺失或无可验证绑定不标为换源。
 - `mediainfo.json` 仅从普通文件读取，读取上限 8 MiB（满上限允许，超过即视为缓存不可用）。新生成的哈希版旁文件不保存完整源 URL 或 ffprobe 回显的 `format.filename`；旧文件仍兼容读取，不做后台清理，也不改写原 NFO 格式。
 - 单条探测的执行错误在进入全失败响应或部分成功 `failures` 前复用既有日志脱敏，去除源URL的userinfo和query凭据，保留可用错误诊断。不把错误脱敏扩展为对合法播放地址的改写：缺失ffprobe或媒体探测失败不阻断既有浏览和302播放，302仍携带客户端取源所需的原始URL。默认信任STRM、ffprobe直接访问URL，不构成出站隔离；真实执行及普通门禁回归见[台账§63](<PLAN-STATUS.md#63-n-01-可信strm探测错误脱敏与播放契约2026-11-0506>)。
 
@@ -352,7 +355,7 @@
 
 - Web 媒体墙正常浏览直接使用 `/emby` 前缀的兼容端点及原生 DTO：`Users/Me`、用户 `Views` / `Items`、单条详情 / `Collections` 和 `Items/{id}/Images/*`。搜索、分类、排序与分页使用 Emby 查询参数，不再由 `/api/admin/items` 适配浏览结果。
 - 收藏、已看和喜好通过当前用户的 `FavoriteItems` / `PlayedItems` / `Items/{id}/Rating` 写入；播放通过 `PlaybackInfo` 协商，使用返回的直流地址，并按顺序发送 `Sessions/Playing`、`Progress`、`Stopped`。视频预览使用现有 `ThumbnailSet` / `Images/Thumbnail` 兼容端点。
-- 管理字段（未刮削、需处理、NFO 锁、索引维护等）不冒充 Emby 字段。管理员在影片媒体墙点「未刮削」时，改用 `/api/admin/items?status=pending`，包含尚未刮削和刮削后仍待处理的条目；`library_id` 接受内部 ID 或 Emby 媒体库 ID。点卡片直接进入原有元数据编辑表单；保存仍走管理端 PATCH 与既有 NFO 索引恢复语义。普通 Emby 浏览的可见性不变。
+- 管理字段（未刮削、需处理、NFO 锁、索引维护等）不冒充 Emby 字段。「待处理」改走管理列表 `/api/admin/items`，保留库和搜索范围。`status=pending` 兼容旧书签（所有待刮削影片），`unscraped` 取从未刮削，`needs_attention` 取有刮削历史或错误的待刮削影片，`index_recovery` 取有索引失败记录的条目。`library_id` 接受内部 ID 或 Emby 媒体库 ID。点卡片进入原有编辑、刮削确认或恢复入口；`GET /api/admin/items/{id}/detail?recovery=1` 在可读时附上当前 NFO 的摘要供既有恢复 POST 做冲突校验。普通 Emby 浏览的可见性不变。
 - 日志 SSE 仍只更新文本。批量刮削与头像补全共用 `GET /api/admin/scrape/progress/stream`：管理员会话经 `X-Emby-Token` 读取 `event: progress`（与 `/scrape/progress` 相同的完整快照），首发当前状态、随后状态变化时推送，可合并中间更新，空闲或任务结束后关闭，不提供游标或重放。运行中发送心跳并复核会话和管理员权限；非鉴权断流回退原进度轮询。管理写操作仍为普通 HTTP，断线不自动重放；总览与防火墙保留低频轮询，总览的会话、任务和最近活动卡片在后台标签暂停刷新。
 
 ### 4.18 Web 媒体墙合集浏览（2026-11-12）
@@ -366,9 +369,10 @@
 
 ### 4.19 合集自动拼接封面（管理面，2026-11-12）
 
-- 七个管理端点，全部走 `/api/admin` 组的 `requireAuth` + `requireAdmin` + 审计：`POST /api/admin/collection-cover/run`、`GET /api/admin/collection-cover/status`、`POST /api/admin/collection-cover/cancel`、`GET /api/admin/collection-cover/preview`、`POST /api/admin/collection-cover/revert`、`GET /api/admin/collection-cover/settings`、`PUT /api/admin/collection-cover/settings`。这些是后台契约，不属于 Emby 兼容承诺。
+- 管理端点全部走 `/api/admin` 组的 `requireAuth` + `requireAdmin` + 审计：`POST /api/admin/collection-cover/run`、`GET /api/admin/collection-cover/status`、`POST /api/admin/collection-cover/cancel`、`GET /api/admin/collection-cover/preview`、`POST /api/admin/collection-cover/revert`、`GET /api/admin/collection-cover/settings`、`PUT /api/admin/collection-cover/settings`。这些是后台契约，不属于 Emby 兼容承诺。
 - `run` 请求体只接受 `collections`（数组）或 `all`（布尔）二选一，另可选 `apply`、`overwrite`、`quality`（1..100）、`width` / `height`（64..4096）、`reflection`。未知字段、同时给 `collections` 与 `all`、两者都不给、空合集名、越界数值一律 400 `INVALID_REQUEST`，不做静默兜底。
 - `run` 返回 202 与任务快照；同一时刻只允许一个合集封面任务，占用时 409 `CONFLICT`。`status` 需 `task_id` 与 `instance_id` 双匹配，否则 404 `NOT_FOUND`。`cancel` 对已结束任务返回 409。
+- `GET /api/admin/collection-cover/info?collection=<名称>` 只读返回封面来源 `source`（`collage`、`custom`、`representative`、`none`）和是否有受保护记录 `protected`，不返回文件路径。
 - `preview` 用 `?collection=<名称>` 直接返回生成的 WebP（`Cache-Control: no-store`），不写库、不发布；合集不存在 404，无可解码海报 404 且错误消息说明原因。
 - `apply` 默认不覆盖既有自定义封面：只有当库中已有记录的 `algorithm` 不是 `emby-strip-4col-v1` 时才跳过，必须显式 `overwrite=true` 才替换。`revert` 删除生效记录，合集 Primary 回退到代表海报。
 - 生效后 `ImageTags.Primary` 指向生成的封面文件，`PrimaryImageAspectRatio` 取该文件真实比例（≈1.7778）；`boxsets` 虚拟库封面取第一个有生效封面的合集。
@@ -377,12 +381,13 @@
 
 ### 4.19.1 媒体库自动拼接封面（管理面，2026-11-13）
 
-与 §4.19 同一套拼贴，输出改为 Emby/Jellyfin 给媒体库文件夹用的 **960×540**。七个端点同样在 `/api/admin` 组下（`requireAuth` + `requireAdmin` + 审计）：`POST /api/admin/library-cover/run`、`GET /api/admin/library-cover/status`、`POST /api/admin/library-cover/cancel`、`GET /api/admin/library-cover/preview`、`POST /api/admin/library-cover/revert`、`GET /api/admin/library-cover/settings`、`PUT /api/admin/library-cover/settings`。
+与 §4.19 同一套拼贴，输出改为 Emby/Jellyfin 给媒体库文件夹用的 **960×540**。端点同样在 `/api/admin` 组下（`requireAuth` + `requireAdmin` + 审计）：`POST /api/admin/library-cover/run`、`GET /api/admin/library-cover/status`、`POST /api/admin/library-cover/cancel`、`GET /api/admin/library-cover/preview`、`POST /api/admin/library-cover/revert`、`GET /api/admin/library-cover/settings`、`PUT /api/admin/library-cover/settings`。
 
 - `run` 请求体用 `libraries`（内部库 id 数组，元素须 > 0）或 `all` 二选一，其余可选字段与 `collection-cover/run` 相同（`apply`、`overwrite`、`quality`、`width`、`height`、`reflection`）。未知字段、两者同给或都不给、id ≤ 0、越界数值一律 400 `INVALID_REQUEST`。
 - `status` / `cancel` **与合集封面共用同一个任务槽**（`coverTaskStatus` 用 `kind` 区分 `collection` / `library` / `mixed`），因此任意时刻最多一个封面任务；占用时 `run` 返回 409 `CONFLICT`。
+- `GET /api/admin/library-cover/info?library=<内部 id>` 只读返回 `source`（`upload`、`directory`、`collage`、`representative`、`none`），不返回文件路径。
 - `preview` 用 `?library=<内部 id>` 返回 WebP（`Cache-Control: no-store`）；库不存在或无可解码海报 404。
-- `apply` 的保护条件是「库根目录已有自定义封面」：`cover.*`（管理端上传）或 `poster/folder/cover/default` 任一存在即跳过，记 `skipped` + `custom cover kept`，不写生效记录。
+- `apply` 的保护条件是「库根目录已有自定义封面」：`library-cover.webp`（管理端上传）或 `poster/folder/cover/default` 任一存在即跳过，记 `skipped` + `custom cover kept`，不写生效记录。
 - 生效后媒体库封面解析优先级为：管理端上传 → 库根目录自带海报 → **生成的 960×540 拼贴** → 库内代表图。`Library/MediaFolders` 与 `Views` 的 `CollectionFolder` DTO 暴露 `ImageTags.Primary` 与 `PrimaryImageAspectRatio`（≈1.7778）。
 - `settings` 落 DB 设置项 `library.cover_auto`，**默认 `true`**，与 `collection.cover_auto` 相互独立。扫描后若两个开关都开，两类目标合并进**同一个**后台任务（单任务槽决定的实现约束）。
 - 生效记录落 `library_covers` 表（migration 24）；生成文件写在数据库同级 `library-covers/`，同样走临时文件 + 原子改名，源海报只读。
@@ -453,7 +458,7 @@
 
 | 端点 | 行为 |
 |---|---|
-| `GET /Sessions` | 读 `playback_sessions` 中 `stopped=0` 的记录；非管理员只看到自己的会话；每条带 `NowPlayingItem`（不可见影片整条跳过）；无会话返回 `[]` 而非 `null` |
+| `GET /Sessions` | 仅列出未停止且最近 5 分钟内收到开始或进度上报的会话；超时只影响列表，不写入停止事件或更改播放记录；非管理员只看到自己的会话；每条带 `NowPlayingItem`（不可见影片整条跳过）；无会话返回 `[]` 而非 `null` |
 | `GET /Auth/Keys` | 管理员；返回 `{Id, AppName, CreatedDate, DeviceId, DeviceName, AppVersion}` 数组 |
 | `POST /Auth/Keys?App=` | 管理员；`App` 为空 **400**；成功 200 空 body |
 | `DELETE /Auth/Keys/:key`、`POST /Auth/Keys/:key/Delete` | 管理员；不存在 **404**，成功 200 |

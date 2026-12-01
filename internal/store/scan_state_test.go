@@ -40,6 +40,29 @@ func scanSnapshot(t *testing.T, s *Store) string {
 	return indexSnapshot(t, s) + libraryDeleteRows(t, s, "SELECT * FROM scan_groups ORDER BY library_id,group_key") + libraryDeleteRows(t, s, "SELECT * FROM scan_group_sources ORDER BY library_id,group_key,source_path")
 }
 
+func TestScanGroupSkipsUnchangedIndexWrites(t *testing.T) {
+	s, lib := scanFixture(t)
+	entry := scanMovie(lib, "/a.strm")
+	sources := []ScanGroupSource{{Path: entry.Movie.SourcePath}}
+	first := commitScan(t, s, lib, "g", []ScanGroupMovie{entry}, sources)
+	if _, err := s.db.Exec(`CREATE TABLE scan_dml(kind TEXT);
+		CREATE TRIGGER count_movie AFTER UPDATE ON movies BEGIN INSERT INTO scan_dml VALUES('movie'); END;
+		CREATE TRIGGER count_actor AFTER DELETE ON movie_actors BEGIN INSERT INTO scan_dml VALUES('actor'); END;
+		CREATE TRIGGER count_feature AFTER DELETE ON movie_features BEGIN INSERT INTO scan_dml VALUES('feature'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	unchanged := commitScan(t, s, lib, "g", []ScanGroupMovie{entry}, sources)
+	if unchanged.MovieIDs[entry.Movie.SourcePath] != first.MovieIDs[entry.Movie.SourcePath] {
+		t.Fatal("same row lost its identity")
+	}
+	entry.Movie.PosterPath = "/poster.png"
+	commitScan(t, s, lib, "g", []ScanGroupMovie{entry}, sources)
+	var writes, movieWrites int
+	if err := s.db.QueryRow(`SELECT count(*), count(*) FILTER (WHERE kind='movie') FROM scan_dml`).Scan(&writes, &movieWrites); err != nil || writes != 1 || movieWrites != 1 {
+		t.Fatalf("expected one movie write and no derived writes; total=%d movies=%d err=%v", writes, movieWrites, err)
+	}
+}
+
 func TestScanGroupRollbackEveryStage(t *testing.T) {
 	faults := []struct{ name, trigger string }{
 		{"global", `BEFORE INSERT ON kv WHEN NEW.key='g:version'`},
@@ -75,6 +98,7 @@ func TestScanGroupRollbackEveryStage(t *testing.T) {
 			}
 			a.Movie.Title = "Changed"
 			a.Movie.Genres = []string{"ChangedGenre"}
+			a.Actors = []ActorRef{{Name: "ChangedActor"}}
 			r, err := s.CommitScanGroupCheckedContext(context.Background(),
 
 				lib, "g", "next", 1, "success", []ScanGroupMovie{a}, []ScanGroupSource{{Path: a.Movie.SourcePath}, {Path: b.Movie.SourcePath}})

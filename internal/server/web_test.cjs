@@ -47,7 +47,7 @@ test('媒体墙请求失败后停止自动加载，手工重试后恢复', async
       if (attempts === 1) throw Error('模拟500');
       return { Items: [], TotalRecordCount: 0 };
     } });
-  vm.runInContext(section('function wallMaybeLoadMore()', '/* ------------------------------------------------------------ 详情抽屉'), box);
+  vm.runInContext(section('function wallMaybeLoadMore(', '/* ------------------------------------------------------------ 详情抽屉'), box);
   await box.loadWallPage();
   assert.equal(attempts, 1);
   assert.equal(state.failed, true);
@@ -514,7 +514,7 @@ test('同类型计划参数合并保留隐藏limit和false，换类型不泄漏�
     assert.deepEqual(original, { library_id: 7, limit: 50, only_missing: false, overwrite: false });
   }
   const changed = box.scheduledFormParams('scan', { type: 'probe' }, { limit: 50, status: 'all', only_missing: false, probe_status_contract: 'explicit-v1' }, { library_id: 3 });
-  assert.deepEqual(JSON.parse(JSON.stringify(changed)), { library_id: 3, mode: 'full' });
+  assert.deepEqual(JSON.parse(JSON.stringify(changed)), { library_id: 3, mode: 'incremental' });
 });
 
 function scheduledSubmitFixture({ readable = true, library = '7', kind = 'probe', params = { limit: 50, status: 'manual', only_missing: false }, etag = '"sc1-fixture"', failure = 0 } = {}) {
@@ -1027,7 +1027,8 @@ test('刮削整合页三个执行卡和共享进度各自独立，管理员只�
   }
   assert.match(markup, /scrape-tools-grid[\s\S]*scrape-operation-stack/);
   const scrape = markup.match(/<section[^>]*id="scrape-run-card"[\s\S]*?<\/section>/)[0];
-  const avatar = markup.match(/<section[^>]*id="avatar-card"[\s\S]*?<\/section>/)[0];
+  const avatar = markup.match(/<details[^>]*id="avatar-card"[\s\S]*?<\/details>/)[0];
+  assert.match(avatar, /^<details[^>]*id="avatar-card">\s*<summary[^>]*>补演员头像<\/summary>/);
   const translation = markup.match(/<section[^>]*id="translation-card"[\s\S]*?<\/section>/)[0];
   assert.match(scrape, /id="sc-lib"/); assert.doesNotMatch(scrape, /avatar-library|translate-library|scrape-progress/);
   assert.match(avatar, /<form id="avatar-form"/); assert.match(avatar, /type="submit" id="avatar-start"/);
@@ -1161,7 +1162,7 @@ test('计划创建类型只接受后端supported types，运行时展示字典�
   for (const types of [supported, undefined]) {
     const content = {};
     const items = [{ id: 1, name: '', type: 'scrape', enabled: false }, { id: 2, name: '', type: unknown, enabled: false }];
-    const box = sandbox({ content, scheduledWatchStop: null, scheduledEditId: null, icon: () => '', fmtTime: String, runBadge: () => '', empty: String,
+    const box = sandbox({ content, location: { search: '' }, scheduledWatchStop: null, scheduledEditId: null, icon: () => '', fmtTime: String, runBadge: () => '', empty: String,
       api: async path => path === '/libraries' ? { items: [] } : { items, types } });
     vm.runInContext(section('const esc =', 'const icon ='), box);
     vm.runInContext(section('const CRON_PRESETS =', 'let scheduledFocus ='), box);
@@ -2955,7 +2956,7 @@ test('扫描计划mode兼容full、保留未知高级参数，类型切换不泄
   assert.equal(env.calls[0].headers['If-Match'], '"sc1-fixture"'); assert.equal(env.calls[0].method, 'PATCH');
   assert.equal(original.mode, 'incremental');
   const legacy = env.box.scheduledFormParams('scan', { type: 'scan' }, { future: false }, { library_id: 2 });
-  assert.deepEqual(JSON.parse(JSON.stringify(legacy)), { future: false, library_id: 2, mode: 'full' });
+  assert.deepEqual(JSON.parse(JSON.stringify(legacy)), { future: false, library_id: 2, mode: 'incremental' });
   const changed = env.box.scheduledFormParams('scan', { type: 'probe' }, { status: 'all', future: true }, { library_id: 0, mode: 'incremental' });
   assert.deepEqual(JSON.parse(JSON.stringify(changed)), { library_id: 0, mode: 'incremental' });
   assert.throws(() => env.box.scheduledFormParams('scan', null, {}, { library_id: 0, mode: 'bad' }), /扫描模式/);
@@ -2965,8 +2966,8 @@ test('扫描计划mode兼容full、保留未知高级参数，类型切换不泄
   await conflict.submit(); await conflict.submit(); assert.equal(conflict.calls.length, 1); assert.equal(conflict.fields['#sched-submit'].disabled, true);
 });
 
-test('扫描计划回填不静默覆盖坏mode，相关控件仅scan显示，旧计划full', () => {
-  for (const [mode, expected, readable] of [[undefined, 'full', true], ['incremental', 'incremental', true], ['bad', 'bad', false], [null, null, false]]) {
+test('扫描计划回填不静默覆盖坏mode，相关控件仅scan显示，缺省为增量', () => {
+  for (const [mode, expected, readable] of [[undefined, 'incremental', true], ['incremental', 'incremental', true], ['bad', 'bad', false], [null, null, false]]) {
     const nodes = new Map(); const node = id => { if (!nodes.has(id)) nodes.set(id, { value: '', hidden: true, disabled: false, checked: false }); return nodes.get(id); };
     const box = sandbox({ editing: { type: 'scan' }, params: mode === undefined ? {} : { mode }, paramsReadable: true,
       document: { querySelector: node } });
@@ -2989,7 +2990,7 @@ test('扫描本次task结果覆盖旧running与旧计数，失败保留部分成
   await env.box.runScan(); await env.fire(0);
   assert.equal(env.reloads, 2); assert.equal(env.node('#scan-progress-count').textContent, '4/7 组');
   const detail = env.node('#scan-progress-detail').textContent;
-  assert.match(detail, /新增 2 · 更新 1 · 删除 0/); assert.match(detail, /失败 1/); assert.match(detail, /部分成果已保留/);
+  assert.match(detail, /新增 2 · 索引更新 1 · 删除 0/); assert.match(detail, /失败 1/); assert.match(detail, /部分成果已保留/);
   assert.match(detail, /未执行缺失索引清理/); assert.doesNotMatch(detail, /42|99|已完成缺失索引清理/);
   assert.equal(env.has(4000), false); assert.equal(env.node('#scan-progress-close').hidden, false);
   assert.equal(env.posts().length, 1);
@@ -3002,7 +3003,7 @@ test('扫描极快无变化终态只采用本次false字段，安全未完成也
         result: { groups_total: 5, groups_done: 5, unchanged_groups: 5, failed: 0, incomplete, cleanup_performed: !incomplete, index_changed: false } }));
     await env.box.runScan(); await env.fire(0);
     assert.equal(env.reloads, 2); assert.doesNotMatch(env.node('#scan-progress-detail').textContent, /失败 12/);
-    assert.match(env.node('#scan-progress-detail').textContent, /未变化 5 · 新增 0 · 更新 0 · 删除 0/);
+    assert.match(env.node('#scan-progress-detail').textContent, /未变化 5 · 新增 0 · 索引更新 0 · 删除 0/);
     assert.equal(env.has(4000), !incomplete);
     if (incomplete) assert.match(env.node('#scan-progress-title').textContent, /存在错误/);
     env.box.stopScanPolling();
@@ -3079,7 +3080,7 @@ test('Webhook折叠摘要使用文字不回显秘密，已有目标默认闭合�
 test('计划列表与刮削执行先于收起配置，墙和详情维护为原生可聚焦披露而不改业务ID', () => {
   const scheduled = section('async function pageScheduled(', 'async function pageLogs(');
   assert.ok(scheduled.indexOf('<h2>已配置任务</h2>') < scheduled.indexOf('id="sched-form"'));
-  assert.match(scheduled, /<details class="panel disclosure" id="scheduled-editor"\$\{editing \? ' open' : ''\}/);
+  assert.match(scheduled, /<details class="panel disclosure" id="scheduled-editor"\$\{editing \|\| newScan \? ' open' : ''\}/);
   const scrape = section('async function pageScrape(', 'function progressCounts(');
   assert.ok(scrape.indexOf('id="scrape-start"') < scrape.indexOf('id="scrape-form"'));
   assert.match(scrape, /<details class="panel disclosure scrape-configuration" id="scrape-configuration">/);

@@ -70,6 +70,7 @@ function wallSandbox({ search = '?view=collections', state = null, me = { id: '7
     collections,
   });
   vm.runInContext(WALL_QUERY, box);
+  vm.runInContext(section("function wallCard(item, layout = 'poster') {", 'const WALL_PAGE_SIZE'), box);
   vm.runInContext(WALL_LOAD, box);
   box.node = documentRef.node;
   box.historyRef = historyRef;
@@ -79,6 +80,68 @@ function wallSandbox({ search = '?view=collections', state = null, me = { id: '7
 function recorded(box, calls) {
   return calls.map(call => new URL(call, 'http://fixture'));
 }
+
+test('全部库首批条目不等 Views，筛选随后补齐且不重绘列表', async () => {
+  let resolveViews;
+  const views = new Promise(resolve => { resolveViews = resolve; });
+  const calls = [];
+  const box = wallSandbox({ search: '', embyRequest: async url => {
+    calls.push(url);
+    if (url.endsWith('/Views')) return views;
+    return { Items: [{ Id: '1', Name: '首屏影片' }], TotalRecordCount: 1 };
+  } });
+  vm.runInContext(WALL_PAGE, box);
+  const loaded = box.pageItems();
+  await tick();
+  assert.equal(calls.length, 2);
+  const query = new URL(calls[0], 'http://fixture');
+  assert.equal(query.pathname, '/Users/7/Items');
+  assert.equal(query.searchParams.has('ParentId'), false);
+  assert.equal(calls[1], '/Users/7/Views');
+  await loaded;
+  const wall = box.node('#wall');
+  const html = wall.innerHTML;
+  assert.match(html, /首屏影片/);
+  resolveViews({ Items: [{ Id: '2', Name: '真实媒体库' }, { Id: 'boxsets', CollectionType: 'boxsets' }] });
+  await tick();
+  assert.match(box.node('#wall-library-filters').innerHTML, /真实媒体库/);
+  assert.doesNotMatch(box.node('#wall-library-filters').innerHTML, /data-lib="boxsets"/);
+  assert.equal(wall.innerHTML, html);
+  assert.equal(calls.length, 2);
+});
+
+test('Views 失败不清空已加载影片，离页后的迟到响应不再更新筛选栏', async () => {
+  for (const leave of [false, true]) {
+    let rejectViews;
+    const views = new Promise((_, reject) => { rejectViews = reject; });
+    const box = wallSandbox({ search: '', embyRequest: url => url.endsWith('/Views') ? views :
+      Promise.resolve({ Items: [{ Id: '1', Name: '首屏影片' }], TotalRecordCount: 1 }) });
+    vm.runInContext(WALL_PAGE, box);
+    await box.pageItems();
+    if (leave) ++box.pageGen;
+    rejectViews(new Error('Views unavailable'));
+    await tick();
+    assert.match(box.node('#wall').innerHTML, /首屏影片/);
+    assert.equal(box.node('#wall-library-filters').innerHTML.includes('暂时无法加载媒体库筛选'), !leave);
+  }
+});
+
+test('单库深链等待 Views 验证后才发出限库 Items', async () => {
+  let resolveViews;
+  const views = new Promise(resolve => { resolveViews = resolve; });
+  const calls = [];
+  const box = wallSandbox({ search: '?library_id=2', embyRequest: async url => {
+    calls.push(url);
+    return url.endsWith('/Views') ? views : { Items: [], TotalRecordCount: 0 };
+  } });
+  vm.runInContext(WALL_PAGE, box);
+  const loaded = box.pageItems();
+  await tick();
+  assert.deepEqual(calls, ['/Users/7/Views']);
+  resolveViews({ Items: [{ Id: '2', Name: '真实媒体库' }] });
+  await loaded;
+  assert.equal(new URL(calls[1], 'http://fixture').searchParams.get('ParentId'), '2');
+});
 
 test('合集列表走 BoxSet 查询，不带影片库/状态/媒体字段，也不渲染影片专属控件', async () => {
   const calls = [];

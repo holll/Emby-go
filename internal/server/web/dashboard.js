@@ -56,37 +56,58 @@
     let mediaSnapshot = null, mediaInstance = null;
     const doc = host.ownerDocument || global.document;
     host.innerHTML = `<section id="overview-dashboard" class="dashboard" aria-label="运行监控首页" aria-live="off">
-      <section class="dash-card dash-span dash-priority" aria-labelledby="overview-libraries-title">
-        <div class="dash-panel-head"><div><p class="dash-kicker">LIBRARIES</p><h2 id="overview-libraries-title">媒体库状态</h2></div><a href="#libraries">管理媒体库 →</a></div>
-        <div id="overview-library-list" aria-live="polite">正在读取媒体库…</div>
-        <div class="dash-library-foot"><p id="overview-scan" class="dash-note" role="status"></p><button type="button" id="overview-library-refresh" class="btn">刷新库状态</button></div>
-      </section>
-      <section class="dash-card dash-span" aria-labelledby="overview-sessions-title">
-        <div class="dash-panel-head"><div><p class="dash-kicker">SESSIONS</p><h2 id="overview-sessions-title">正在播放</h2></div><span data-dash="sessions-count">—</span></div>
+      <div class="dash-statusbar dash-section-head">
+        <p class="dash-live-counts"><span>播放 <strong data-dash="sessions-count">—</strong></span><span>任务 <strong data-dash="tasks-count">—</strong></span></p>
+        <button type="button" class="btn" data-dash="wide" aria-pressed="false">大屏视图</button>
+        <p class="dash-feedback" data-dash="feedback" role="status" aria-live="polite"></p>
+      </div>
+      <div class="dash-tabs" role="tablist" aria-label="总览分区" data-dash="tabs">
+        ${[['live', '现场'], ['media', '媒体'], ['trends', '趋势'], ['services', '服务']].map(([key, label], index) => `<button type="button" role="tab" id="dash-tab-${key}" aria-controls="dash-panel-${key}" aria-selected="${index === 0}" tabindex="${index === 0 ? 0 : -1}">${label}</button>`).join('')}
+      </div>
+      <div class="dash-panel" id="dash-panel-live" role="tabpanel" aria-labelledby="dash-tab-live" tabindex="0">
+      <section class="dash-card" aria-labelledby="overview-sessions-title">
+        <div class="dash-panel-head"><h2 id="overview-sessions-title">正在播放</h2></div>
         <div id="overview-sessions" aria-live="polite">正在读取播放会话…</div>
       </section>
-      <section class="dash-card dash-span" aria-labelledby="overview-tasks-title">
-        <div class="dash-panel-head"><div><p class="dash-kicker">TASKS</p><h2 id="overview-tasks-title">运行中的任务</h2></div><span data-dash="tasks-count">—</span></div>
+      <section class="dash-card" aria-labelledby="overview-tasks-title">
+        <div class="dash-panel-head"><h2 id="overview-tasks-title">运行中的任务</h2></div>
         <div id="overview-tasks" aria-live="polite">正在读取任务…</div>
       </section>
-      <section class="dash-card dash-span" aria-labelledby="overview-activity-title">
-        <div class="dash-panel-head"><div><p class="dash-kicker">ACTIVITY</p><h2 id="overview-activity-title">最近活动</h2></div><a href="#firewall">全部记录 →</a></div>
+      <section class="dash-card dash-full" aria-labelledby="overview-activity-title">
+        <div class="dash-panel-head"><h2 id="overview-activity-title">最近活动</h2><a href="#firewall">全部记录 →</a></div>
         <div id="overview-activity" aria-live="polite">正在读取播放记录…</div>
+        <details id="overview-activity-disclosure" class="dash-disclosure" hidden><summary>展开更多活动</summary><div id="overview-activity-more"></div></details>
       </section>
-      <section class="dash-card dash-span dash-priority dash-archive"><div class="dash-panel-head"><div><p class="dash-kicker">ARCHIVE</p><h3>媒体档案</h3></div><a href="#items">查看媒体墙 →</a></div><div class="dash-media" data-dash="media">尚未收到数据</div><p class="dash-note" data-dash="media-updated">媒体摘要最多缓存 15 秒；NFO 是元数据真源。</p></section>
+      </div>
+      <div class="dash-panel" id="dash-panel-media" role="tabpanel" aria-labelledby="dash-tab-media" tabindex="0" hidden>
+      <section class="dash-card" aria-labelledby="overview-archive-title"><div class="dash-panel-head"><h2 id="overview-archive-title">媒体档案</h2><a href="#items">查看媒体墙 →</a></div><div class="dash-media" data-dash="media">尚未收到数据</div><p class="dash-note" data-dash="media-updated">媒体摘要最多缓存 15 秒；NFO 是元数据真源。</p></section>
+      <section class="dash-card" aria-labelledby="overview-libraries-title">
+        <div class="dash-panel-head"><h2 id="overview-libraries-title">媒体库状态</h2><a href="#libraries">管理媒体库 →</a></div>
+        <div class="dash-library-foot"><p id="overview-scan" class="dash-note" role="status"></p><button type="button" id="overview-library-refresh" class="btn">刷新库状态</button></div>
+        <div id="overview-library-list" aria-live="polite">正在读取媒体库…</div>
+      </section>
+      </div>
+      <div class="dash-panel" id="dash-panel-trends" role="tabpanel" aria-labelledby="dash-tab-trends" tabindex="0" hidden>
       <header class="dash-section-head dash-full">
         <div><h2>运行观测</h2><p class="dash-update"><span class="dash-state" data-dash="state" role="status" aria-live="polite">正在获取运行快照…</span><span data-dash="updated">尚未收到数据</span></p></div>
-        <div class="dash-toolbar"><details class="dash-options"><summary data-dash="window-label">15 分钟</summary><div class="dash-controls" role="group" aria-label="统计窗口">${[5, 15, 60].map(value => `<button type="button" class="btn" data-window="${value}" aria-pressed="${value === 15}">${value} 分钟</button>`).join('')}</div></details><button type="button" class="btn" data-dash="refresh">刷新</button><details class="dash-options"><summary>更多</summary><div class="dash-controls"><button type="button" class="btn" data-dash="pause" aria-pressed="false">暂停更新</button><button type="button" class="btn" data-dash="wide" aria-pressed="false">大屏视图</button></div></details></div>
-        <p class="dash-feedback" data-dash="feedback" role="status" aria-live="polite"></p>
+        <div class="dash-toolbar"><details class="dash-options"><summary data-dash="window-label">15 分钟</summary><div class="dash-controls" role="group" aria-label="统计窗口">${[5, 15, 60].map(value => `<button type="button" class="btn" data-window="${value}" aria-pressed="${value === 15}">${value} 分钟</button>`).join('')}</div></details><button type="button" class="btn" data-dash="refresh">刷新</button><button type="button" class="btn" data-dash="pause" aria-pressed="false">暂停更新</button></div>
       </header>
-      ${[['p95', 'P95 请求延迟', 'ms'], ['requests', '窗口请求量', '次'], ['errors', '服务端错误', '次 / 5xx'], ['heap', 'Go 堆已分配', 'MiB']].map(([key, name, unit]) => `<article class="dash-card dash-kpi dash-kpi-${key}"><h3>${name}</h3><p><strong data-dash="${key}">—</strong><span>${unit}</span></p></article>`).join('')}
-      <section class="dash-card dash-span dash-main" aria-labelledby="dash-traffic-title"><div class="dash-panel-head"><div><p class="dash-kicker">TRAFFIC</p><h3 id="dash-traffic-title">请求与服务端错误</h3></div><span>次 / 分钟</span></div><div class="dash-legend"><span class="dash-key dash-key-blue">请求</span><span class="dash-key dash-key-amber">5xx 错误</span></div><div class="dash-chart" data-dash="traffic">尚未收到数据</div>
-      </section>
-      <section class="dash-card dash-span" aria-labelledby="dash-latency-title"><div class="dash-panel-head"><div><p class="dash-kicker">LATENCY</p><h3 id="dash-latency-title">请求耗时分位数</h3></div><span>毫秒 / 桶上界</span></div><div class="dash-legend"><span class="dash-key dash-key-cyan">P95</span><span class="dash-key dash-key-muted">P50 · 虚线</span></div><div class="dash-chart" data-dash="latency">尚未收到数据</div></section>
+      <div class="dash-kpis dash-full">${[['p95', 'P95 请求延迟', 'ms'], ['requests', '窗口请求量', '次'], ['errors', '服务端错误', '次 / 5xx'], ['heap', 'Go 堆已分配', 'MiB']].map(([key, name, unit]) => `<article class="dash-card dash-kpi dash-kpi-${key}"><h3>${name}</h3><p><strong data-dash="${key}">—</strong><span>${unit}</span></p></article>`).join('')}</div>
+      <div class="dash-trends dash-full" data-dash="trends" data-selected-chart="traffic">
+        <div class="dash-chart-options" role="group" aria-label="趋势图">
+          <button type="button" class="btn" data-chart="traffic" aria-controls="dash-chart-traffic" aria-pressed="true">流量</button>
+          <button type="button" class="btn" data-chart="latency" aria-controls="dash-chart-latency" aria-pressed="false">延迟</button>
+        </div>
+        <section class="dash-card" id="dash-chart-traffic" aria-labelledby="dash-traffic-title"><div class="dash-panel-head"><div><p class="dash-kicker">TRAFFIC</p><h3 id="dash-traffic-title">请求与服务端错误</h3></div><span>次 / 分钟</span></div><div class="dash-legend"><span class="dash-key dash-key-blue">请求</span><span class="dash-key dash-key-amber">5xx 错误</span></div><div class="dash-chart" data-dash="traffic">尚未收到数据</div></section>
+        <section class="dash-card" id="dash-chart-latency" aria-labelledby="dash-latency-title"><div class="dash-panel-head"><div><p class="dash-kicker">LATENCY</p><h3 id="dash-latency-title">请求耗时分位数</h3></div><span>毫秒 / 桶上界</span></div><div class="dash-legend"><span class="dash-key dash-key-cyan">P95</span><span class="dash-key dash-key-muted">P50 · 虚线</span></div><div class="dash-chart" data-dash="latency">尚未收到数据</div></section>
+      </div>
       <details class="dash-card dash-full dash-data disclosure"><summary class="disclosure-summary">查看逐分钟数据表与统计口径</summary><div class="disclosure-body"><p class="dash-note">统计仅覆盖 JSON 控制面；流媒体、图片、静态资源、健康检查与监控自身请求不参与统计。P95 表示约 95% 请求落在该桶上界内，不是平均耗时。启动前无观测、无延迟样本显示“—”；超过 60 秒的分位数显示 &gt;60,000 ms。进程重启后历史清空，最多保留 60 分钟。</p><p data-dash="window-info" class="dash-note">等待服务端窗口信息。</p><p class="dash-note">Go 堆已分配 · 非进程 RSS / 内存上限。</p><p class="dash-note" data-dash="p95-note"></p><p class="dash-note" data-dash="requests-note"></p><p class="dash-note" data-dash="errors-note"></p><div class="table-wrap" tabindex="0" role="region" aria-labelledby="dash-samples-caption"><table class="dash-table"><caption id="dash-samples-caption" class="sr-only">所选窗口逐分钟监控样本</caption><thead><tr><th scope="col">分钟</th><th scope="col">请求</th><th scope="col">4xx</th><th scope="col">5xx</th><th scope="col">P50 ms</th><th scope="col">P95 ms</th></tr></thead><tbody data-dash="samples"><tr><td colspan="6">尚未收到数据</td></tr></tbody></table></div></div></details>
-      <section class="dash-card dash-full dash-runtime-card"><div class="dash-panel-head"><div><p class="dash-kicker">RUNTIME</p><h3>Go 运行时</h3></div><span data-dash="uptime">—</span></div><dl class="dash-runtime" data-dash="runtime"><div><dt>运行指标</dt><dd>—</dd></div></dl></section>
+      </div>
+      <div class="dash-panel" id="dash-panel-services" role="tabpanel" aria-labelledby="dash-tab-services" tabindex="0" hidden>
       <header class="dash-section-head dash-full"><div><h2>服务状态</h2><p id="service-status-note" class="dash-note" role="status">正在读取服务快照…</p></div><button type="button" id="service-status-refresh" class="btn">刷新服务状态</button></header>
       <div id="overview-service-cards" class="dash-service-cards"></div>
+      <section class="dash-card dash-full dash-runtime-card" aria-labelledby="dash-runtime-title"><div class="dash-panel-head"><h2 id="dash-runtime-title">Go 运行时</h2><span data-dash="uptime">—</span></div><dl class="dash-runtime" data-dash="runtime"><div><dt>运行指标</dt><dd>—</dd></div></dl></section>
+      </div>
       <footer class="dash-card dash-full dash-footer"><nav aria-label="监控快捷入口"><a href="#libraries">媒体库</a><a href="#scrape">刮削</a><a href="#translate">独立翻译</a><a href="#logs">运行日志</a><a href="#settings">服务设置</a><a href="#scheduled">计划与执行记录 →</a></nav></footer>
     </section>`;
     const root = host.querySelector('.dashboard');
@@ -95,6 +116,34 @@
     const html = (name, value) => { const target = node(name); if (target.innerHTML !== value) target.innerHTML = value; };
     const current = () => active && host.isConnected && isCurrent();
     const status = (value, stale = true) => { text('state', value); root.classList.toggle('is-stale', stale); };
+    const tablist = node('tabs');
+    const tabs = [...root.querySelectorAll('[role="tab"]')];
+    const setTabStop = target => tabs.forEach(tab => { tab.tabIndex = tab === target ? 0 : -1; });
+    tablist.addEventListener('focusout', event => {
+      if (!tablist.contains(event.relatedTarget)) setTabStop(tabs.find(tab => tab.getAttribute('aria-selected') === 'true'));
+    });
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => {
+        setTabStop(tab);
+        tabs.forEach(item => {
+          item.setAttribute('aria-selected', String(item === tab));
+          root.querySelector(`#${item.getAttribute('aria-controls')}`).hidden = item !== tab;
+        });
+      });
+      tab.addEventListener('keydown', event => {
+        const direction = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+        const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1) : direction ? tabs[(index + direction + tabs.length) % tabs.length] : null;
+        if (!next) return;
+        event.preventDefault();
+        setTabStop(next);
+        next.focus();
+      });
+    });
+    const chartButtons = root.querySelectorAll('[data-chart]');
+    chartButtons.forEach(button => button.addEventListener('click', () => {
+      node('trends').dataset.selectedChart = button.dataset.chart;
+      chartButtons.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+    }));
     function patch(data) {
       snapshot = data;
       text('p95', latency(data.requests.p95_ms, data.requests.p95_overflow));
@@ -173,7 +222,7 @@
       wide = value;
       root.classList.toggle('is-wide', value); doc.body.classList.toggle('dashboard-wide', value);
       node('wide').setAttribute('aria-pressed', String(value)); text('wide', value ? '退出大屏' : '大屏视图');
-      if (!value) leaveFullscreen();
+      if (!value) { text('feedback', ''); leaveFullscreen(); }
     }
     const onFullscreen = () => { if (wide && !doc.fullscreenElement && !fullscreenPending) setWide(false); };
     const onKey = event => { if (event.key === 'Escape' && wide) { setWide(false); if (current()) node('wide').focus(); } };

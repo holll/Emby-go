@@ -25,6 +25,7 @@ import (
 	"emby-go/internal/metatube"
 	"emby-go/internal/nfo"
 	"emby-go/internal/outbound"
+	"emby-go/internal/scanner"
 	"emby-go/internal/scheduler"
 	"emby-go/internal/store"
 	"emby-go/internal/upgrade"
@@ -258,34 +259,35 @@ func (a *App) stopWorkerAdmission() {
 
 // scanStatus 管理端可轮询的扫描进度快照。
 type scanStatus struct {
-	InstanceID    string `json:"instance_id"`
-	RunID         string `json:"run_id,omitempty"`
-	TaskID        int64  `json:"task_id,omitempty"`
-	Running       bool   `json:"running"`
-	LibraryIndex  int    `json:"library_index"`
-	Libraries     int    `json:"libraries"`
-	LibraryName   string `json:"library_name"`
-	Mode          string `json:"mode,omitempty"`
-	Total         int    `json:"total"`
-	Done          int    `json:"done"`
-	GroupsTotal   int    `json:"groups_total"`
-	GroupsDone    int    `json:"groups_done"`
-	Unchanged     int    `json:"unchanged_groups"`
-	Added         int    `json:"added"`
-	Updated       int    `json:"updated"`
-	Deleted       int    `json:"deleted"`
-	IndexChanged  bool   `json:"index_changed"`
-	CleanupDone   bool   `json:"cleanup_performed"`
-	Incomplete    bool   `json:"incomplete"`
-	Current       string `json:"current"`
-	Success       int    `json:"success"`
-	Pending       int    `json:"pending"`
-	Skipped       int    `json:"skipped"`
-	Failed        int    `json:"failed"`
-	UnreadableNFO int    `json:"unreadable_nfo,omitempty"`
-	StartedAt     string `json:"started_at,omitempty"`
-	FinishedAt    string `json:"finished_at,omitempty"`
-	Error         string `json:"error,omitempty"`
+	LibraryResults []scanner.LibraryResult `json:"library_results,omitempty"`
+	InstanceID     string                  `json:"instance_id"`
+	RunID          string                  `json:"run_id,omitempty"`
+	TaskID         int64                   `json:"task_id,omitempty"`
+	Running        bool                    `json:"running"`
+	LibraryIndex   int                     `json:"library_index"`
+	Libraries      int                     `json:"libraries"`
+	LibraryName    string                  `json:"library_name"`
+	Mode           string                  `json:"mode,omitempty"`
+	Total          int                     `json:"total"`
+	Done           int                     `json:"done"`
+	GroupsTotal    int                     `json:"groups_total"`
+	GroupsDone     int                     `json:"groups_done"`
+	Unchanged      int                     `json:"unchanged_groups"`
+	Added          int                     `json:"added"`
+	Updated        int                     `json:"updated"`
+	Deleted        int                     `json:"deleted"`
+	IndexChanged   bool                    `json:"index_changed"`
+	CleanupDone    bool                    `json:"cleanup_performed"`
+	Incomplete     bool                    `json:"incomplete"`
+	Current        string                  `json:"current"`
+	Success        int                     `json:"success"`
+	Pending        int                     `json:"pending"`
+	Skipped        int                     `json:"skipped"`
+	Failed         int                     `json:"failed"`
+	UnreadableNFO  int                     `json:"unreadable_nfo,omitempty"`
+	StartedAt      string                  `json:"started_at,omitempty"`
+	FinishedAt     string                  `json:"finished_at,omitempty"`
+	Error          string                  `json:"error,omitempty"`
 }
 
 // tagEntry / nfoCacheEntry 为上述短缓存的条目（neg 表示负缓存，TTL 更短）。
@@ -295,14 +297,15 @@ type tagEntry struct {
 	neg bool
 }
 type nfoCacheEntry struct {
-	source  nfo.FileInfo
-	runtime int64 // independent top-level NFO runtime in seconds
-	stale   bool
-	streams []gin.H
-	size    int64 // NFO <fileinfo><size>：媒体文件字节数（探测写入）
-	probed  bool  // NFO 里有可用的 <streamdetails>（详情页「是否已探测」）
-	ts      time.Time
-	neg     bool
+	source        nfo.FileInfo
+	runtime       int64 // independent top-level NFO runtime in seconds
+	stale         bool
+	sourceChanged bool
+	streams       []gin.H
+	size          int64 // NFO <fileinfo><size>：媒体文件字节数（探测写入）
+	probed        bool  // NFO 里有可用的 <streamdetails>（详情页「是否已探测」）
+	ts            time.Time
+	neg           bool
 }
 
 // New 按配置选择缓存后端：配置 redis_addr 且可用时用 Redis，
@@ -799,6 +802,7 @@ func (a *App) routes() {
 	admin.POST("/collection-cover/run", a.adminCollectionCoverRun)
 	admin.GET("/collection-cover/status", a.adminCollectionCoverStatus)
 	admin.POST("/collection-cover/cancel", a.adminCollectionCoverCancel)
+	admin.GET("/collection-cover/info", a.adminCollectionCoverInfo)
 	admin.GET("/collection-cover/preview", a.adminCollectionCoverPreview)
 	admin.POST("/collection-cover/revert", a.adminCollectionCoverRevert)
 	admin.GET("/collection-cover/settings", a.adminCollectionCoverSettings)
@@ -807,6 +811,7 @@ func (a *App) routes() {
 	admin.POST("/library-cover/run", a.adminLibraryCoverRun)
 	admin.GET("/library-cover/status", a.adminCollectionCoverStatus)
 	admin.POST("/library-cover/cancel", a.adminCollectionCoverCancel)
+	admin.GET("/library-cover/info", a.adminLibraryCoverInfo)
 	admin.GET("/library-cover/preview", a.adminLibraryCoverPreview)
 	admin.POST("/library-cover/revert", a.adminLibraryCoverRevert)
 	admin.GET("/library-cover/settings", a.adminLibraryCoverSettings)

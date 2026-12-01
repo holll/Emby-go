@@ -34,6 +34,83 @@ func record(t *testing.T, s *Store, id int64, key string, kind PlaybackKind, pos
 	return res
 }
 
+func TestActivePlaybackSessionsUsesLatestActivity(t *testing.T) {
+	s, id := newPlaybackFixture(t)
+	start := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	write := func(kind PlaybackKind, pos int64, at time.Time) PlaybackResult {
+		t.Helper()
+		res, err := s.RecordPlaybackEvent(PlaybackEvent{SessionKey: "watch", MovieID: id, Kind: kind, PositionTicks: pos, Now: at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	check := func(at time.Time, wantActive bool, wantPos int64) {
+		t.Helper()
+		got, err := s.ActivePlaybackSessions(at)
+		if err != nil || (!wantActive && len(got) != 0) || (wantActive && (len(got) != 1 || got[0].PositionTicks != wantPos)) {
+			t.Fatalf("active at %v: %+v, %v; want active=%v position=%d", at, got, err, wantActive, wantPos)
+		}
+	}
+	write(PlaybackStart, 10, start)
+	check(start.Add(5*time.Minute-time.Second), true, 10)
+	check(start.Add(5*time.Minute), false, 0)
+	d, err := s.DataUser(1, id)
+	if err != nil || d.PositionTicks != 10 || d.PlayCount != 0 {
+		t.Fatalf("expiry changed user data: %+v, %v", d, err)
+	}
+	resume := start.Add(8 * time.Minute)
+	write(PlaybackProgress, 20, resume)
+	// The audit log is not the source of active status after migration.
+	if _, err := s.db.Exec(`DELETE FROM playback_events WHERE session_key='watch'`); err != nil {
+		t.Fatal(err)
+	}
+	check(resume.Add(4*time.Minute), true, 20)
+	check(resume.Add(5*time.Minute), false, 0)
+	if res := write(PlaybackStopped, 30, resume.Add(6*time.Minute)); !res.Counted || res.PlayCount != 1 {
+		t.Fatalf("real stop after expiry was not counted: %+v", res)
+	}
+	check(resume.Add(6*time.Minute), false, 0)
+	if res := write(PlaybackProgress, 40, resume.Add(7*time.Minute)); res.Accepted {
+		t.Fatalf("progress after stop accepted: %+v", res)
+	}
+	check(resume.Add(7*time.Minute), false, 0)
+	write(PlaybackStart, 0, resume.Add(8*time.Minute))
+	write(PlaybackStopped, 5, resume.Add(8*time.Minute+time.Second))
+	check(resume.Add(8*time.Minute+time.Second), false, 0)
+}
+
+func TestPlaybackActivityMigrationBackfillsExistingSessions(t *testing.T) {
+	s, id := newPlaybackFixture(t)
+	start := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	for _, ev := range []PlaybackEvent{
+		{SessionKey: "active", MovieID: id, Kind: PlaybackStart, Now: start},
+		{SessionKey: "active", MovieID: id, Kind: PlaybackProgress, PositionTicks: 42, Now: start.Add(10 * time.Minute)},
+		{SessionKey: "old", MovieID: id, Kind: PlaybackStart, Now: start},
+	} {
+		if _, err := s.RecordPlaybackEvent(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Recreate a version 24 database with an old session whose audit event was pruned.
+	if _, err := s.db.Exec(`DELETE FROM playback_events WHERE session_key='old';
+		ALTER TABLE playback_sessions DROP COLUMN last_activity_at;
+		DELETE FROM schema_migrations WHERE version=25`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ActivePlaybackSessions(start.Add(11 * time.Minute))
+	if err != nil || len(got) != 1 || got[0].SessionKey != "active" || got[0].PositionTicks != 42 {
+		t.Fatalf("backfilled active sessions: %+v, %v", got, err)
+	}
+	var last string
+	if err := s.db.QueryRow(`SELECT last_activity_at FROM playback_sessions WHERE session_key='old'`).Scan(&last); err != nil || last != start.Format(time.RFC3339) {
+		t.Fatalf("backfill without an audit event: %q, %v", last, err)
+	}
+}
+
 func TestRecordPlaybackStoppedIsIdempotentPerSession(t *testing.T) {
 	s, id := newPlaybackFixture(t)
 	record(t, s, id, "session-a", PlaybackStart, 0)

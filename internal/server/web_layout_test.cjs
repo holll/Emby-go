@@ -8,6 +8,39 @@ const { pathToFileURL } = require('node:url');
 const { available, browser: launchBrowser } = require('./web_browser_helper.cjs');
 const web = path.join(__dirname, 'web');
 
+test('登录与首次初始化：手机及低高度下表单可滚动、触控控件不溢出', { timeout: 30000 }, async t => {
+  if (!available(t)) return;
+  const { call, evaluate, navigate, dir } = await launchBrowser(t);
+  for (const asset of ['style.css', 'login.js']) fs.copyFileSync(path.join(web, asset), path.join(dir, asset));
+  const html = fs.readFileSync(path.join(web, 'login.html'), 'utf8').replaceAll('"/web/', '"');
+  const file = path.join(dir, 'login.html');
+  fs.writeFileSync(file, html);
+  await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await call('Page.addScriptToEvaluateOnNewDocument', { source: `window.fetch = async () => new Response(JSON.stringify({ initialized: location.search !== '?initialize' }));` });
+  for (const [width, height] of [[320, 568], [667, 320], [1440, 900]]) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 860 });
+    for (const mode of ['login', 'initialize']) {
+      await navigate(pathToFileURL(file).href + '?' + mode);
+      const metrics = await evaluate(`(async () => {
+        const deadline=performance.now()+3000;
+        while(document.querySelector('#auth-form')?.dataset.mode!==${JSON.stringify(mode)}) {
+          if(performance.now()>deadline) throw Error('Auth form did not render: '+document.body.innerText);
+          await new Promise(resolve=>setTimeout(resolve,10));
+        }
+        setAuthError('FixtureError'.repeat(40));
+        const form=document.querySelector('#auth-form'), submit=document.querySelector('#auth-submit');
+        const fields=[...form.querySelectorAll('input, button')];
+        const fits=fields.every(el=>{const r=el.getBoundingClientRect(); return r.left>=0 && r.right<=innerWidth && r.height>=44;});
+        submit.scrollIntoView({block:'end'});
+        const rect=submit.getBoundingClientRect();
+        const root=document.documentElement;
+        return {mode:form.dataset.mode,fits,noOverflow:root.scrollWidth<=root.clientWidth,reachable:rect.top>=0&&rect.bottom<=innerHeight+1};
+      })()`);
+      assert.deepEqual(metrics, { mode, fits: true, noOverflow: true, reachable: true }, `${width}x${height}`);
+    }
+  }
+});
+
 async function browser(t) {
   const { call, evaluate, navigate, dir } = await launchBrowser(t);
   const fixture = `
@@ -27,7 +60,9 @@ async function browser(t) {
           const emit=()=>{const id=++__logID;controller.enqueue(new TextEncoder().encode('event: logs\\ndata: '+JSON.stringify({kind,text:window.__logRawText??(kind+'-auto-log-'+id+'\\n'),cursor:String(id),reset:false,gap:false,has_more:false})+'\\n\\n'));};
           const close=()=>{clearInterval(timer);if(!closed){closed=true;controller.close();}};
           record.close=close;
-          emit();timer=setInterval(emit,300);
+          emit();
+          // Fixed raw fixtures model a single disk batch, not a new append on each tick.
+          if(window.__logRawText===undefined)timer=setInterval(emit,300);
           options.signal?.addEventListener('abort',()=>{record.aborted=true;close();},{once:true});
         },cancel(){clearInterval(timer);closed=true;}});
         return new Response(stream,{headers:{'Content-Type':'text/event-stream'}});
@@ -54,6 +89,9 @@ async function browser(t) {
           if(query.get('SortOrder')==='Descending')items.reverse();
           const start=Number(query.get('StartIndex')||0),limit=Number(query.get('Limit')||48);
           data={Items:items.slice(start,start+limit),TotalRecordCount:items.length,StartIndex:start};
+        }else if(window.__wallMovies){
+          const start=Number(query.get('StartIndex')),limit=Number(query.get('Limit'));
+          data={Items:__wallMovies.slice(start,start+limit),TotalRecordCount:__wallMovies.length};
         }else data={Items:[{Id:'1',Name:'示例影片：移动端资料管理',ProductionYear:2026,UserData:{}},{Id:'2',Name:'另一部影片',UserData:{}}],TotalRecordCount:2};
       }
       else if(decodeURIComponent(p).startsWith('/emby/Users/1/Items/boxset:')){
@@ -67,6 +105,11 @@ async function browser(t) {
         data={Id:'1',Name:'长详情验证',Overview:'长简介与文件路径 '.repeat(800),People:[],MediaSources:[],UserData:{}};
       }
       else if(p.includes('/PlaybackInfo')){data={PlaySessionId:'ps-1',MediaSources:[{Id:'src-1',Container:'mp4',DirectStreamUrl:'/Videos/1/stream?Static=true'}]};}
+      else if(p.endsWith('-cover/info'))data={source:window.__coverSource||'representative'};
+      else if(p.endsWith('-cover/preview'))return new Response(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="64" height="36"/>'],{type:'image/svg+xml'}));
+      else if(p.endsWith('-cover/run')){window.__coverSource='collage';data={task_id:11,instance_id:'fixture'};}
+      else if(p.endsWith('-cover/status'))data={running:false,success:1,skipped:0,failed:0};
+      else if(p.endsWith('-cover/revert')){window.__coverSource='representative';data={reverted:1};}
       else if(p.endsWith('/libraries')){const items=window.__libraryItems||[{Id:1,Name:'测试媒体库',Path:'/media/'+ 'long-path/'.repeat(12),count:1}];data={total:items.length,items};}
       else if(p==='/api/admin/items/91/detail')data={movie:{id:91,Title:'待录入影视',Status:'pending'},metatube_id:{saved:'',canonical:'',valid:false}};
       else if(p==='/api/admin/items/91'&&options.method==='PATCH'){window.__manualSaved=JSON.parse(options.body);data={status:'success'};}
@@ -90,7 +133,7 @@ async function browser(t) {
       else if(p.endsWith('/settings'))data={listen:':18080',cache:'memory',db_path:'/data/emby.db',session_ttl_days:7};
       else if(p.endsWith('/users'))data={users:[{id:1,name:'owner',is_admin:true,library_ids:[1]}]};
       else if(p.endsWith('/apikeys'))data={total:1,items:[{id:'stable',name:'本地脚本',key_prefix:'prefix',version:1}]};
-      else if(p.endsWith('/recovery'))data={items:[]};
+      else if(p.endsWith('/recovery'))data=window.__recovery||{items:[]};
       else if(p.endsWith('/webhook/test')){
         window.__lastTestSignal=options.signal;
         if(window.__testDelay)await new Promise(r=>window.__resolveTest=r);
@@ -149,6 +192,28 @@ async function browser(t) {
   await evaluate(`(async()=>{for(let i=0;i<100;i++){if(document.querySelector('#overview-dashboard'))return;await new Promise(r=>setTimeout(r,20));}throw Error('boot did not render: '+document.body.innerText);})()`);
   return { call, evaluate, dir };
 }
+
+test('媒体库：全部扫描不带库 ID，定时扫描快捷入口预选增量扫描', { timeout: 60000 }, async t => {
+  if (!available(t)) return;
+  const { evaluate } = await browser(t);
+  const scan = await evaluate(`(async()=>{
+    window.__scanProgress={running:false};
+    await page('libraries');
+    startScanPolling();
+    for(let i=0;i<100&&scanBlocked;i++)await new Promise(r=>setTimeout(r,20));
+    const link=document.querySelector('a[href="?new=scan#scheduled"]');
+    document.querySelector('[data-lib-scan-all]').click();
+    const calls=__calls.filter(c=>c.method==='POST'&&c.url.startsWith('/api/admin/tasks/scan'));
+    return {link:link.getAttribute('href'), paths:calls.map(c=>c.url)};
+  })()`);
+  assert.deepEqual(scan, {link:'?new=scan#scheduled', paths:['/api/admin/tasks/scan?mode=incremental']});
+  const scheduled = await evaluate(`(async()=>{
+    history.replaceState(null,'','?new=scan#scheduled'); await page('scheduled');
+    return {open:document.querySelector('#scheduled-editor').open, type:document.querySelector('#s-type').value,
+      mode:document.querySelector('#s-scan-mode').value, library:document.querySelector('#s-lib').value};
+  })()`);
+  assert.deepEqual(scheduled, {open:true,type:'scan',mode:'incremental',library:'0'});
+});
 
 test('通知设置：删除风险确认是可点击和键盘切换的复选框，保存受确认保护', { timeout: 60000 }, async t => {
   if (!available(t)) return;
@@ -331,6 +396,126 @@ test('通知设置：测试待处理时防重复和锁定编辑，关闭与导�
   assert.deepEqual(await evaluate('__errors'),[]);
 });
 
+test('总览分区：键盘手动激活，窄屏保留图表与统计窗口', {timeout:60000}, async t => {
+  if (!available(t)) return;
+  const {call,evaluate}=await browser(t);
+  await call('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});
+  const keys=['live','media','trends','services'];
+  const state=()=>evaluate(`(()=>{
+    const tabs=[...document.querySelectorAll('#overview-dashboard [role=tab]')];
+    const panels=[...document.querySelectorAll('#overview-dashboard [role=tabpanel]')];
+    return {tabs:tabs.map(tab=>tab.id),selected:tabs.filter(tab=>tab.getAttribute('aria-selected')==='true').map(tab=>tab.id),
+      focused:document.activeElement.id,visible:panels.filter(panel=>!panel.hidden&&panel.checkVisibility()).map(panel=>panel.id),
+      hidden:panels.filter(panel=>panel.hidden&&!panel.checkVisibility()).map(panel=>panel.id),
+      named:panels.every(panel=>panel.getAttribute('aria-labelledby')===panel.id.replace('-panel-','-tab-')),
+       tabBounds:tabs.map(tab=>{const r=tab.getBoundingClientRect();return {top:r.top,width:r.width,height:r.height};})};
+  })()`);
+  const key=async (key,code,windowsVirtualKeyCode)=>{
+    for(const type of ['keyDown','keyUp']) await call('Input.dispatchKeyEvent',{type,key,code,windowsVirtualKeyCode,...(key==='Enter'&&type==='keyDown'?{text:'\r'}:{})});
+  };
+  const initial=await state();
+  assert.deepEqual(initial.tabs,keys.map(key=>'dash-tab-'+key));
+  assert.deepEqual(initial.selected,['dash-tab-live']);
+  assert.deepEqual(initial.visible,['dash-panel-live']);
+  assert.deepEqual(initial.hidden,keys.slice(1).map(key=>'dash-panel-'+key));
+  assert.ok(initial.named);
+  assert.equal(new Set(initial.tabBounds.map(tab=>tab.top)).size,1,'four labels fit one row at 320px');
+  assert.ok(initial.tabBounds.every(tab=>tab.width>=44 && tab.height>=44));
+  assert.deepEqual(await evaluate(`['sessions','tasks','activity'].map(key=>document.querySelector('#overview-'+key).closest('[role=tabpanel]').id)`),Array(3).fill('dash-panel-live'));
+  await evaluate(`document.querySelector('#dash-tab-live').focus()`);
+  for(const [k,v,expected] of [['ArrowRight',39,'media'],['End',35,'services'],['Home',36,'live'],['ArrowLeft',37,'services'],['ArrowLeft',37,'trends']]) {
+    await key(k,k,v);
+    const moved=await state();
+    assert.equal(moved.focused,'dash-tab-'+expected);
+    assert.deepEqual(moved.selected,['dash-tab-live']);
+    assert.deepEqual(moved.visible,['dash-panel-live']);
+  }
+  await key(' ','Space',32);
+  assert.deepEqual((await state()).visible,['dash-panel-trends']);
+  const requestCount=await evaluate(`(async()=>{
+    document.querySelector('[data-dash=pause]').click();
+    document.querySelector('[data-window="60"]').click();
+    document.querySelector('[data-chart=latency]').click();
+    for(let i=0;i<100 && document.querySelectorAll('[data-dash=samples] tr').length!==60;i++) await new Promise(requestAnimationFrame);
+    return __calls.filter(c=>c.url.includes('/dashboard?')).length;
+  })()`);
+  await evaluate(`document.querySelector('#dash-tab-services').click();document.querySelector('#dash-tab-trends').click()`);
+  const restored=await evaluate(`(()=>({
+    window:document.querySelector('[data-window="60"]').getAttribute('aria-pressed'),
+    rows:document.querySelectorAll('[data-dash=samples] tr').length,
+    charts:[...document.querySelectorAll('.dash-chart')].filter(e=>e.checkVisibility()).map(e=>e.dataset.dash),
+    chosen:document.querySelector('[data-chart=latency]').getAttribute('aria-pressed'),
+    wide:document.querySelector('[data-dash=wide]').checkVisibility(),requests:__calls.filter(c=>c.url.includes('/dashboard?')).length
+  }))()`);
+  assert.deepEqual(restored,{window:'true',rows:60,charts:['latency'],chosen:'true',wide:true,requests:requestCount});
+  await evaluate(`document.querySelector('#dash-tab-trends').focus()`);
+  await key('End','End',35); await key('Enter','Enter',13);
+  assert.deepEqual((await state()).visible,['dash-panel-services']);
+  assert.deepEqual(await evaluate('__errors'),[]);
+});
+
+test('首页趋势图按内容宽度并排，切换大屏时不重新请求数据', { timeout: 90000 }, async t => {
+  if (!available(t)) return;
+  const { call, evaluate } = await browser(t);
+  const requestCount = await evaluate(`(async()=>{
+    const root=document.querySelector('#overview-dashboard');
+    root.querySelector('#dash-tab-trends').click();
+    for(let i=0;i<100 && root.querySelectorAll('.dash-chart svg').length!==2;i++) await new Promise(requestAnimationFrame);
+    if(root.querySelectorAll('.dash-chart svg').length!==2) throw Error('dashboard charts did not render');
+    await document.fonts.ready;
+    root.querySelector('[data-dash="pause"]').click();
+    root.requestFullscreen=undefined;
+    return __calls.filter(c=>c.url.includes('/dashboard?')).length;
+  })()`);
+  assert.ok(requestCount > 0);
+
+  const cases = [
+    { width:320, paired:false }, { width:860, paired:false }, { width:861, paired:false },
+    { width:1000, paired:false }, { width:1000, wide:true, paired:true }, { width:1000, wide:false, paired:false },
+    { width:1101, paired:false }, { width:1440, paired:true },
+    ...[547,548,549,639,640,641].map(content=>({ width:1440, content, paired:false })),
+    { width:1440, content:883, paired:false }, { width:1440, content:884, paired:true }, { width:1440, content:885, paired:true },
+  ];
+  for (const { width, content, wide, paired } of cases) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height:960, deviceScaleFactor:1, mobile:width<=860 });
+    const layout = await evaluate(`(async()=>{
+      const root=document.querySelector('#overview-dashboard');
+      root.style.inlineSize=${JSON.stringify(content === undefined ? '' : `${content}px`)};
+      const toggle=root.querySelector('[data-dash="wide"]');
+      if (${wide !== undefined} && toggle.getAttribute('aria-pressed')!==${JSON.stringify(String(wide))}) toggle.click();
+      const charts=[...root.querySelectorAll('.dash-chart')].filter(node=>node.getBoundingClientRect().width>0);
+      // ResizeObserver redraws the snapshot in a subsequent animation frame.
+      for(let i=0;i<100;i++) {
+        await new Promise(requestAnimationFrame);
+        if(charts.every(node=>Math.abs(node.querySelector('svg')?.viewBox.baseVal.width-node.getBoundingClientRect().width)<0.01)) break;
+      }
+      const cards=charts.map(node=>node.closest('section').getBoundingClientRect());
+      const table=root.querySelector('.dash-data').getBoundingClientRect(), bounds=root.getBoundingClientRect();
+      const legible=charts.every(node=>{
+        const svg=node.querySelector('svg'), labels=[...svg.querySelectorAll('.dash-axis')];
+        const start=labels.at(-2).getBoundingClientRect(), end=labels.at(-1).getBoundingClientRect();
+        return start.right<end.left && labels.every(label=>parseFloat(getComputedStyle(label).fontSize)*label.getScreenCTM().a>=11.99);
+      });
+      return {width:bounds.width, scroll:document.documentElement.scrollWidth, plots:charts.map(node=>node.clientWidth),
+        kpiTracks:getComputedStyle(root.querySelector('.dash-kpis')).gridTemplateColumns.split(' ').length,
+         panelTracks:getComputedStyle(root.querySelector('#dash-panel-trends')).gridTemplateColumns.split(' ').length,
+         visible:charts.map(node=>node.dataset.dash), paired:cards.length===2 && cards[0].right<=cards[1].left && cards[0].top===cards[1].top,
+        tableFullBelow:table.top>=Math.max(...cards.map(card=>card.bottom)) && table.width===bounds.width,
+        legible, wide:toggle.getAttribute('aria-pressed'), requests:__calls.filter(c=>c.url.includes('/dashboard?')).length};
+    })()`);
+    const context = `${width}px ${JSON.stringify(layout)}`;
+    assert.equal(layout.paired, paired, context);
+    assert.equal(layout.kpiTracks, layout.width >= 548 ? 4 : 2, context);
+    assert.equal(layout.panelTracks, layout.width >= 640 ? 2 : 1, context);
+    assert.deepEqual(layout.visible, paired ? ['traffic','latency'] : ['traffic'], context);
+    if (paired) assert.ok(layout.plots.every(plot => plot >= 400), context);
+    if (wide !== undefined) assert.equal(layout.wide, String(wide), context);
+    assert.ok(layout.tableFullBelow && layout.legible && layout.scroll <= width + 1, context);
+    assert.equal(layout.requests, requestCount, context);
+  }
+  assert.deepEqual(await evaluate('__errors'), []);
+});
+
 test('首页分组：六库紧凑展示、数据表独立边界与服务自然堆叠', { timeout: 90000 }, async t => {
   if (!available(t)) return;
   const { call, evaluate } = await browser(t);
@@ -339,39 +524,48 @@ test('首页分组：六库紧凑展示、数据表独立边界与服务自然�
   for (const width of [320, 390, 768, 1440, 1728]) {
     await call('Emulation.setDeviceMetricsOverride', { width, height: 960, deviceScaleFactor: 1, mobile: width < 860 });
     await evaluate(`(async()=>{await page('overview');await new Promise(r=>setTimeout(r,250));})()`);
+    await evaluate(`document.querySelector('#dash-tab-media').click()`);
     const geometry = await evaluate(`(()=>{
       const root=document.querySelector('.dashboard'), box=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,height:r.height,width:r.width};};
-      const cards=[...root.querySelectorAll('.dash-card')], main=root.querySelector('.dash-main'), data=root.querySelector('.dash-data'), list=root.querySelector('.dash-library-list');
-      return {root:box(root),scroll:document.documentElement.scrollWidth,first:cards.slice(0,2).map(e=>e.querySelector('h2,h3').textContent),tasks:!!root.querySelector('[data-dash="tasks"]'),libraries:[...list.children].map(e=>({box:box(e),visible:e.getClientRects().length>0})),libraryColumns:getComputedStyle(list).gridTemplateColumns.split(' ').length,mainRow:getComputedStyle(main).gridRowStart,dataParent:data.parentElement===root,data:box(data),caption:{text:data.querySelector('caption').textContent,position:getComputedStyle(data.querySelector('caption')).position,width:box(data.querySelector('caption')).width},groups:[...root.querySelectorAll('.dash-service-stack')].map(e=>({label:e.getAttribute('aria-label'),titles:[...e.querySelectorAll('h3')].map(h=>h.textContent)})),order:[...root.querySelectorAll('h2,h3')].map(e=>e.textContent),columns:getComputedStyle(root.querySelector('.dash-service-cards')).gridTemplateColumns.split(' ').length};
+      const cards=[...root.querySelectorAll('#dash-panel-media .dash-card')], data=root.querySelector('.dash-data'), list=root.querySelector('.dash-library-list');
+      return {root:box(root),scroll:document.documentElement.scrollWidth,first:cards.slice(0,2).map(e=>e.querySelector('h2,h3').textContent),tasks:!!root.querySelector('[data-dash="tasks"]'),libraries:[...list.children].map(e=>({box:box(e),visible:e.getClientRects().length>0})),listWidth:box(list).width,libraryColumns:getComputedStyle(list).gridTemplateColumns.split(' ').length,dataParent:data.closest('[role=tabpanel]')?.id,caption:{text:data.querySelector('caption').textContent,position:getComputedStyle(data.querySelector('caption')).position,width:box(data.querySelector('caption')).width},groups:[...root.querySelectorAll('.dash-service-stack')].map(e=>({label:e.getAttribute('aria-label'),titles:[...e.querySelectorAll('h3')].map(h=>h.textContent)})),order:[...root.querySelectorAll('h2,h3')].map(e=>e.textContent),serviceBeforeRuntime:root.querySelector('#overview-service-cards').compareDocumentPosition(root.querySelector('.dash-runtime-card')) & Node.DOCUMENT_POSITION_FOLLOWING,scanBeforeList:root.querySelector('#overview-scan').compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING};
     })()`);
     assert.ok(geometry.scroll <= width + 1, `no page overflow at ${width}`);
-    assert.deepEqual(geometry.first, ['媒体库状态', '正在播放']);
+    assert.deepEqual(geometry.first, ['媒体档案', '媒体库状态']);
+    const [archive, libraries] = await evaluate(`[...document.querySelectorAll('#dash-panel-media > .dash-card')].map(card=>card.getBoundingClientRect().toJSON())`);
+    if (geometry.root.width >= 640) {
+      assert.ok(libraries.left > archive.right && Math.abs(archive.top - libraries.top) < 1 && Math.abs(archive.bottom - libraries.bottom) < 1, `media cards share top and bottom edges at ${width}: ${archive.height} / ${libraries.height}`);
+    } else {
+      assert.ok(libraries.top > archive.bottom && Math.abs(archive.left - libraries.left) < 1, `media cards stack at ${width}`);
+    }
     assert.equal(geometry.tasks, false);
     assert.equal(geometry.libraries.length, 6);
     assert.ok(geometry.libraries.every(row=>row.visible && row.box.left>=geometry.root.left-1 && row.box.right<=geometry.root.right+1));
-    assert.equal(geometry.libraryColumns, width > 650 ? 2 : 1);
-    assert.equal(geometry.mainRow, 'auto');
-    assert.equal(geometry.dataParent, true, 'table disclosure is not inside either chart');
-    assert.ok(Math.abs(geometry.data.width-geometry.root.width)<1, 'table disclosure occupies its own full row');
+    assert.equal(geometry.libraryColumns, geometry.listWidth >= 464 ? 2 : 1, JSON.stringify({width,listWidth:geometry.listWidth,actual:geometry.libraryColumns}));
+    assert.ok(geometry.scanBeforeList);
+    assert.ok(geometry.serviceBeforeRuntime);
+    assert.equal(geometry.dataParent, 'dash-panel-trends');
     assert.equal(geometry.caption.text, '所选窗口逐分钟监控样本');
-    assert.equal(geometry.caption.position, 'absolute'); assert.ok(geometry.caption.width<=1, 'caption stays accessible without adding visible height');
     assert.deepEqual(geometry.groups, [{label:'基础环境',titles:['程序与环境','存储与缓存']},{label:'作业与服务',titles:['后台作业','服务配置']}]);
-    assert.equal(geometry.columns, width > 650 ? 2 : 1);
     assert.ok(geometry.order.indexOf('请求与服务端错误') < geometry.order.indexOf('请求耗时分位数'));
     assert.ok(geometry.order.indexOf('请求耗时分位数') < geometry.order.indexOf('Go 运行时'));
+    await evaluate(`document.querySelector('#dash-tab-trends').click()`);
     const opened = await evaluate(`(()=>{
-      const root=document.querySelector('.dashboard'), data=root.querySelector('.dash-data'), rect=e=>e.getBoundingClientRect(), charts=[...root.querySelectorAll('.dash-chart')], before=charts.map(e=>rect(e).height);
+      const root=document.querySelector('.dashboard'), data=root.querySelector('.dash-data'), rect=e=>e.getBoundingClientRect(), charts=[...root.querySelectorAll('.dash-chart')].filter(chart=>rect(chart).width>0), before=charts.map(e=>rect(e).height);
       data.open=true; const wrap=data.querySelector('.table-wrap'), table=data.querySelector('table'), d=rect(data),w=rect(wrap), caption=data.querySelector('caption');
-      return {before,after:charts.map(e=>rect(e).height),inside:w.left>=d.left&&w.right<=d.right&&w.bottom<=d.bottom,margin:getComputedStyle(wrap).margin,rows:table.tBodies[0].rows.length,caption:caption.textContent,scroll:document.documentElement.scrollWidth};
+      return {before,after:charts.map(e=>rect(e).height),inside:w.left>=d.left&&w.right<=d.right&&w.bottom<=d.bottom,full:Math.abs(d.width-rect(root.querySelector('#dash-panel-trends')).width)<1,captionHidden:getComputedStyle(caption).position==='absolute'&&rect(caption).width<=1,margin:getComputedStyle(wrap).margin,rows:table.tBodies[0].rows.length,caption:caption.textContent,scroll:document.documentElement.scrollWidth};
     })()`);
     assert.deepEqual(opened.after, opened.before, 'opening data cannot stretch charts');
     assert.equal(opened.inside,true, `table border remains inside card at ${width}`);
+    assert.ok(opened.full && opened.captionHidden);
     assert.equal(opened.margin, '0px'); assert.equal(opened.rows,15); assert.ok(opened.scroll<=width+1);
+    await evaluate(`document.querySelector('#dash-tab-services').click()`);
     const stack = await evaluate(`(()=>{
       const groups=[...document.querySelectorAll('.dash-service-stack')], first=groups[0].children[0], next=groups[0].children[1], other=groups[1].children[0], h=e=>e.getBoundingClientRect().height, before=h(other);
       first.querySelector('details').open=true;
-      return {gap:next.getBoundingClientRect().top-first.getBoundingClientRect().bottom,otherBefore:before,otherAfter:h(other),height:h(first),scroll:document.documentElement.scrollWidth};
+      return {columns:getComputedStyle(document.querySelector('.dash-service-cards')).gridTemplateColumns.split(' ').length,gap:next.getBoundingClientRect().top-first.getBoundingClientRect().bottom,otherBefore:before,otherAfter:h(other),height:h(first),scroll:document.documentElement.scrollWidth};
     })()`);
+    assert.equal(stack.columns, geometry.root.width >= 640 ? 2 : 1);
     assert.ok(Math.abs(stack.gap-16)<1, 'expanded card pushes only its own semantic stack');
     assert.equal(stack.otherAfter,stack.otherBefore,'neighbor stack is not stretched'); assert.ok(stack.scroll<=width+1);
     await evaluate(`document.querySelector('.dash-service-stack summary').focus()`);
@@ -416,20 +610,71 @@ test('概览正在播放：会话卡显示用户与进度，点开进详情，�
   assert.deepEqual(await evaluate('__errors'), []);
 });
 
+test('媒体墙轻量首批：宽屏不额外预取，滚动续页不重不漏', { timeout: 60000 }, async t => {
+  if (!available(t)) return;
+  const { call, evaluate } = await browser(t);
+  await call('Emulation.setDeviceMetricsOverride', {width:1920,height:850,deviceScaleFactor:1,mobile:false});
+  const initial = await evaluate(`(async()=>{
+    localStorage.setItem('emby_wall_layout','poster');
+    window.__wallMovies=Array.from({length:131},(_,i)=>({Id:String(i+1),Name:'影片 '+(i+1)}));
+    window.__wallRequests=()=>__calls.filter(c=>c.url.startsWith('/emby/Users/1/Items?')).map(c=>{
+      const q=new URL(c.url,location.origin).searchParams;
+      return [Number(q.get('StartIndex')),Number(q.get('Limit'))];
+    });
+    await page('items');
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    return {requests:__wallRequests(),count:document.querySelectorAll('#wall [data-play]').length,
+      gap:document.querySelector('#wall-more').getBoundingClientRect().top-innerHeight};
+  })()`);
+  assert.ok(initial.gap > 0 && initial.gap <= 600, `必须覆盖旧预取范围：${initial.gap}px`);
+  assert.deepEqual(initial.requests, [[0,24]]);
+  assert.equal(initial.count, 24);
+  const all = await evaluate(`(async()=>{
+    for(const count of [124,131]){
+      window.scrollTo(0,document.documentElement.scrollHeight);
+      for(let i=0;i<100&&document.querySelectorAll('#wall [data-play]').length<count;i++)await new Promise(r=>setTimeout(r,20));
+    }
+    return {requests:__wallRequests(),ids:[...document.querySelectorAll('#wall [data-play]')].map(e=>Number(e.dataset.play)),
+      end:document.querySelector('#wall-more').textContent};
+  })()`);
+  assert.deepEqual(all.requests, [[0,24],[24,100],[124,100]]);
+  assert.deepEqual(all.ids, Array.from({length:131}, (_,i)=>i+1));
+  assert.match(all.end, /已全部加载/);
+  assert.deepEqual(await evaluate('__errors'), []);
+});
+
 test('媒体墙排序方向：与排序字段分开、URL 回显、刷新后保留', { timeout: 60000 }, async t => {
   if (!available(t)) return;
-  const { evaluate } = await browser(t);
+  const { call, evaluate } = await browser(t);
   await evaluate("page('items')");
-  const initial = await evaluate(`(()=>{const s=new URLSearchParams(location.search);return {sort:s.get('sort'),order:s.get('order'),label:document.querySelector('#item-order').textContent};})()`);
+  const initial = await evaluate(`(()=>{const s=new URLSearchParams(location.search),b=document.querySelector('#item-order');return {sort:s.get('sort'),order:s.get('order'),label:b.textContent,visible:b.checkVisibility()};})()`);
   assert.equal(initial.sort, null, '默认排序不写进 URL'); assert.equal(initial.order, null); assert.equal(initial.label, '↓ 降序');
-  const toggled = await evaluate(`(async()=>{document.querySelector('#item-order').click();await new Promise(r=>setTimeout(r,200));const s=new URLSearchParams(location.search);return {sort:s.get('sort'),order:s.get('order'),label:document.querySelector('#item-order').textContent,sortValue:document.querySelector('#item-sort').value};})()`);
+  assert.equal(initial.visible, false);
+  await evaluate(`document.querySelector('.wall-display > summary').focus()`);
+  for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', {type,key:' ',code:'Space',windowsVirtualKeyCode:32});
+  assert.equal(await evaluate(`document.querySelector('#item-order').checkVisibility()`), true);
+  const toggled = await evaluate(`(async()=>{document.querySelector('#item-order').click();await new Promise(r=>setTimeout(r,200));const s=new URLSearchParams(location.search);return {sort:s.get('sort'),order:s.get('order'),label:document.querySelector('#item-order').textContent,sortValue:document.querySelector('#item-sort').value,open:document.querySelector('.wall-display').open,focus:document.activeElement.id};})()`);
   assert.equal(toggled.order, 'asc'); assert.equal(toggled.label, '↑ 升序');
+  assert.equal(toggled.open, true); assert.equal(toggled.focus, 'item-order');
   assert.equal(toggled.sort, null, '切方向不改排序字段'); assert.equal(toggled.sortValue, 'datecreated');
   const persisted = await evaluate(`(async()=>{await page('libraries');await page('items');for(let i=0;i<100&&!document.querySelector('#item-order');i++)await new Promise(r=>setTimeout(r,20));return document.querySelector('#item-order').textContent;})()`);
   assert.equal(persisted, '↑ 升序', 'URL 里的方向在重新进入页面后回显');
   const fromScratch = await evaluate(`(async()=>{history.replaceState(null,'',location.pathname+'?sort=year#items');await page('items');for(let i=0;i<100&&!document.querySelector('#item-order');i++)await new Promise(r=>setTimeout(r,20));return document.querySelector('#item-order').textContent;})()`);
   assert.equal(fromScratch, '↓ 降序', '年份等字段默认降序');
   assert.deepEqual(await evaluate('__errors'), []);
+});
+
+test('设置维护入口：默认折叠，保留选中分类，待恢复项直接显示', {timeout:30000}, async t => {
+  if (!available(t)) return;
+  const {call,evaluate} = await browser(t);
+  await call('Emulation.setDeviceMetricsOverride', {width:320,height:844,deviceScaleFactor:1,mobile:true});
+  const initial = await evaluate(`(async()=>{await page('settings');const group=document.querySelector('.settings-maintenance');group.querySelector('summary').focus();return {open:group.open,visible:[...document.querySelectorAll('[data-settings-category]')].filter(b=>b.checkVisibility()).map(b=>b.dataset.settingsCategory)};})()`);
+  assert.deepEqual(initial, {open:false,visible:['account','users','notifications']});
+  for (const type of ['keyDown','keyUp']) await call('Input.dispatchKeyEvent',{type,key:' ',code:'Space',windowsVirtualKeyCode:32});
+  const reopened = await evaluate(`(async()=>{const cache=document.querySelector('[data-settings-category="cache"]');if(!cache.checkVisibility())return false;cache.click();await page('libraries');await page('settings');return document.querySelector('.settings-maintenance').open&&document.querySelector('[data-settings-category="cache"]').getAttribute('aria-pressed')==='true'&&document.documentElement.scrollWidth<=321;})()`);
+  assert.equal(reopened, true);
+  const recovery = await evaluate(`(async()=>{window.__recovery={stale_over_7d:1,items:[{movie_id:9,title:'待恢复影片',age_days:8}]};await page('libraries');await page('settings');document.querySelector('[data-settings-category="account"]').click();document.querySelector('.settings-maintenance').open=false;const button=document.querySelector('[data-settings-category="recovery"]');const visible=button.checkVisibility();button.click();return {visible,label:button.textContent,warning:document.querySelector('[data-settings-panel="recovery"] [role="alert"]').checkVisibility()};})()`);
+  assert.deepEqual(recovery, {visible:true,label:'索引恢复（1）',warning:true});
 });
 
 test('卡片更多菜单：按钮与右键共用、键盘可开合、动作走既有入口', { timeout: 60000 }, async t => {
@@ -460,7 +705,8 @@ test('概览最近活动：显示播放记录摘要、UTC 时间、全量记录�
   const { evaluate } = await browser(t);
   await evaluate(`(()=>{window.__playbackEvents=[
     {user_id:1,user_name:'owner',movie_id:7,movie_title:'测试影片 A',play_count:3,last_at:'2026-11-15T09:12:33Z',position_ticks:600000000,last_kind:'progress'},
-    {user_id:2,user_name:'',movie_id:9,movie_title:'',play_count:1,last_at:'2026-11-14T20:00:00Z',position_ticks:0,last_kind:'start'}
+    {user_id:2,user_name:'',movie_id:9,movie_title:'',play_count:1,last_at:'2026-11-14T20:00:00Z',position_ticks:0,last_kind:'start'},
+     ...[3,4,5,6,7].map(id=>({user_id:1,user_name:'owner',movie_id:id,movie_title:'测试影片 '+id,play_count:1,last_at:'2026-11-14T20:00:00Z',position_ticks:0,last_kind:'start'}))
   ]})()`);
   await evaluate(`(async()=>{await page('overview');})()`);
   await new Promise(r => setTimeout(r, 500));
@@ -473,12 +719,26 @@ test('概览最近活动：显示播放记录摘要、UTC 时间、全量记录�
       link: document.querySelector('#overview-activity-title').closest('.dash-panel-head').querySelector('a').getAttribute('href'),
       posts: __calls.filter(c=>c.method==='POST').length};
   })()`);
-  assert.equal(shown.rows, 2);
-  assert.deepEqual(shown.titles, ['测试影片 A', '#9']);
+  assert.equal(shown.rows, 3);
+  assert.deepEqual(shown.titles, ['测试影片 A', '#9','测试影片 3']);
   assert.match(shown.details[0], /^owner · 3 次 · 2026-11-15 09:12 UTC · /);
   assert.match(shown.details[1], /^已删除用户 · 1 次 · 2026-11-14 20:00 UTC · /);
   assert.equal(shown.link, '#firewall');
   assert.equal(shown.posts, 0, '首页保持只读');
+  const expanded=await evaluate(`(async()=>{
+    const disclosure=document.querySelector('#overview-activity-disclosure'), more=document.querySelector('#overview-activity-more');
+    const summary=disclosure.querySelector('summary');
+    const initiallyCollapsed=!disclosure.hidden&&!disclosure.open&&!more.checkVisibility();
+    summary.click(); summary.focus();
+    const requests=__calls.filter(c=>c.url.includes('/playback-events?')).length;
+    __playbackEvents[6].movie_title='刷新后的影片';
+    document.dispatchEvent(new Event('visibilitychange'));
+    for(let i=0;i<100&&!more.textContent.includes('刷新后的影片');i++)await new Promise(requestAnimationFrame);
+    return {initiallyCollapsed,stillOpen:disclosure.open&&document.querySelector('#overview-activity-more')===more,
+      focus:document.activeElement===summary,rows:[...more.querySelectorAll('.dash-activity strong')].map(row=>row.textContent),
+      requests:__calls.filter(c=>c.url.includes('/playback-events?')).length-requests};
+  })()`);
+  assert.deepEqual(expanded,{initiallyCollapsed:true,stillOpen:true,focus:true,rows:['测试影片 4','测试影片 5','测试影片 6','刷新后的影片'],requests:1});
   await evaluate(`(()=>{window.__playbackEvents=[]})()`);
   await evaluate(`(async()=>{await page('overview');})()`);
   await new Promise(r => setTimeout(r, 400));
@@ -503,7 +763,7 @@ test('媒体墙布局引擎：五种布局、卡片变体把标题压到图上�
   assert.match(before.layout, /wall-layout-poster/);
   assert.equal(before.stored, null);
   assert.ok(before.metas > 0, '默认海报布局的标题在图片下方');
-  await evaluate(`(()=>{const select=document.querySelector('#item-layout');select.value='thumbCard';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await evaluate(`(()=>{document.querySelector('.wall-display > summary').click();const select=document.querySelector('#item-layout');select.value='thumbCard';select.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   const after = await evaluate(`(()=>({
     layout:document.querySelector('#wall').className,
     stored:localStorage.getItem('emby_wall_layout'),
@@ -709,7 +969,7 @@ test('概览运行中任务：显示类型与已运行时长、查看跳任务�
       stops: rows.map(row => !!row.querySelector('[data-task-cancel]')),
       opens: box.querySelectorAll('[data-task-open]').length};
   })()`);
-  assert.equal(shown.count, '2 个运行中'); assert.equal(shown.countRows, 2);
+  assert.equal(shown.count, '2 个进行中'); assert.equal(shown.countRows, 2);
   assert.deepEqual(shown.labels, ['扫描媒体库', '媒体信息探测']);
   assert.match(shown.elapsed[0], /^已运行 1 分 /); assert.match(shown.elapsed[1], /^已运行 \d+ 秒$/);
   assert.deepEqual(shown.stops, [false, false], '首页保持只读，停止入口留在计划任务页与任务中心');
@@ -777,7 +1037,7 @@ test('计划任务运行态：执行中角标、已运行时长与可停止类�
 
 test('计划任务布局：表格与卡片互换、偏好记忆、运行态沿用同一套锚点', { timeout: 60000 }, async t => {
   if (!available(t)) return;
-  const { evaluate } = await browser(t);
+  const { call, evaluate } = await browser(t);
   await evaluate(`(()=>{localStorage.removeItem('emby_scheduled_layout');window.__scheduledItems={items:[
     {id:1,name:'夜间扫描',type:'scan',cron:'0 3 * * *',params:'{}',enabled:true,config_etag:'f1',running:true,started_at:new Date(Date.now()-5000).toISOString()},
     {id:2,name:'补探测',type:'probe',cron:'0 4 * * *',params:'{}',enabled:true,config_etag:'f2',running:true,started_at:new Date(Date.now()-5000).toISOString()}
@@ -794,6 +1054,10 @@ test('计划任务布局：表格与卡片互换、偏好记忆、运行态沿�
   assert.equal(cards.scanBadge, '进行中', '运行态锚点在卡片里同样生效');
   assert.equal(cards.scanStop, true); assert.equal(cards.probeStop, false);
   assert.equal(cards.url, '', '布局偏好不进 URL');
+  await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 844, deviceScaleFactor: 1, mobile: true });
+  const narrow = await evaluate(`(()=>{const grid=document.querySelector('.sched-cards');return {width:grid.clientWidth,cards:[...grid.children].map(c=>c.getBoundingClientRect().width),scroll:document.documentElement.scrollWidth};})()`);
+  assert.ok(narrow.width < 320 && narrow.cards.every(w => w <= narrow.width + 1));
+  assert.ok(narrow.scroll <= 321);
   // 重新进入页面仍记住卡片视图
   await evaluate(`(async()=>{await page('overview');await page('scheduled');for(let i=0;i<100&&!document.querySelector('.sched-card');i++)await new Promise(r=>setTimeout(r,20));})()`);
   assert.equal(await evaluate(`document.querySelector('#sched-layout').value`), 'card');
@@ -828,13 +1092,17 @@ test('资料处理整合：响应分组、范围独立、旧入口兼容与防�
   const { call, evaluate } = await browser(t);
   await call('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'reduce' }] });
   await evaluate(`window.__libraryItems=Array.from({length:3},(_,i)=>({Id:i+1,Name:'媒体库 '+(i+1),count:10,Path:'/media/'+i}))`);
-  for (const width of [390, 768, 1440]) {
+  for (const [width, columns] of [[390, 1], [768, 1], [860, 2], [861, 1], [1440, 2]]) {
     await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<860});
     const layout=await evaluate(`(async()=>{await page('translate');await new Promise(r=>setTimeout(r,150));const grid=document.querySelector('.scrape-tools-grid');return {cards:[...grid.querySelectorAll(':scope > .panel,:scope > .scrape-operation-stack > .panel')].map(e=>e.id),columns:getComputedStyle(grid).gridTemplateColumns.split(' ').length,scope:!!document.querySelector('#translate-library'),candidate:document.querySelector('#scrape-count').textContent,scroll:document.documentElement.scrollWidth};})()`);
     assert.equal(layout.scope,true,'legacy translate navigation retains translation controls');
     assert.ok(layout.cards.includes('scrape-run-card')&&layout.cards.includes('avatar-card')&&layout.cards.includes('translation-card'));
-    assert.equal(layout.columns,width>850?2:1); assert.match(layout.candidate,/12/); assert.ok(layout.scroll<=width+1);
+    assert.equal(layout.columns,columns, `operation columns at ${width}px`); assert.match(layout.candidate,/12/); assert.ok(layout.scroll<=width+1);
     const scopes=await evaluate(`(async()=>{
+      const avatar=document.querySelector('#avatar-card'), form=document.querySelector('#avatar-form');
+      const collapsed=!avatar.open&&!form.checkVisibility();
+      avatar.querySelector('summary').click();
+      if(!collapsed||!avatar.open||!form.checkVisibility())throw Error('头像表单应由折叠入口按需显示');
       document.querySelector('#sc-lib').value='1';document.querySelector('#avatar-library').value='2';document.querySelector('#translate-library').value='3';document.querySelector('#avatar-limit').value='9';document.querySelector('#translate-limit').value='5';
       document.querySelector('#avatar-form').requestSubmit();document.querySelector('[data-translate-start]').click();await new Promise(r=>setTimeout(r,50));
       const calls=__calls.filter(c=>c.method==='POST'),last=ending=>JSON.parse(calls.filter(c=>c.url.endsWith(ending)).at(-1).body);
@@ -849,28 +1117,114 @@ test('资料处理整合：响应分组、范围独立、旧入口兼容与防�
   }
 });
 
+test('非首页组件按可用宽度切换，媒体墙触控和日志阅读区可用', { timeout: 60000 }, async t => {
+  if (!available(t)) return;
+  const { call, evaluate } = await browser(t);
+  const viewport = (width, mobile = false) => call('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile });
+  await call('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'reduce' }] });
+  await viewport(1440);
+  await evaluate(`window.__libraryItems=[{Id:1,Name:'影片',Path:'/media/a'},{Id:2,Name:'纪录片',Path:'/media/b'}]`);
+  await evaluate(`page('libraries')`);
+  for (const [width, columns] of [[495, 1], [496, 2], [497, 2]]) {
+    assert.equal(await evaluate(`(()=>{const g=document.querySelector('.library-grid');g.style.width='${width}px';const [a,b]=g.children;return a.getBoundingClientRect().top===b.getBoundingClientRect().top?2:1;})()`), columns);
+  }
+  await evaluate(`page('settings')`);
+  for (const [width, mode] of [[1023, 'row'], [1024, 'column'], [1025, 'column']]) {
+    assert.equal(await evaluate(`(()=>{document.querySelector('.settings-layout').style.width='${width}px';return getComputedStyle(document.querySelector('.settings-nav')).flexDirection;})()`), mode);
+  }
+  await evaluate(`page('scrape')`);
+  for (const [width, paired] of [[815, false], [816, true], [817, true]]) {
+    const layout = await evaluate(`(()=>{
+      const root=document.querySelector('.scrape-layout');root.style.width='${width}px';
+      const stack=root.querySelector('.scrape-operation-stack').getBoundingClientRect();
+      const translate=root.querySelector('#translation-card').getBoundingClientRect();
+      return {paired:Math.abs(stack.top-translate.top)<1,full:root.querySelector('#scrape-configuration').getBoundingClientRect().width};
+    })()`);
+    assert.equal(layout.paired, paired);
+    assert.equal(layout.full, width);
+  }
+  await evaluate(`window.__taskItems=[{id:1,type:'scan',status:'failed',error:'networkFailure'.repeat(40)}];window.__logRawText='https://example.invalid/'+ 'longLogToken'.repeat(350);`);
+  for (const [width, records] of [[1440, 'table-header-group'], [861, 'none'], [320, 'none']]) {
+    await viewport(width, width === 320);
+    for (const [pageName, selector] of [['tasks', '.task-table thead'], ['firewall', '.audit-table thead']]) {
+      await evaluate(`page('${pageName}')`);
+      const display = await evaluate(`(async()=>{for(let i=0;i<100&&!document.querySelector('${selector}');i++)await new Promise(r=>setTimeout(r,20));return getComputedStyle(document.querySelector('${selector}')).display;})()`);
+      assert.equal(display, records, `${pageName} at ${width}px`);
+    }
+  }
+  await evaluate(`page('logs')`);
+  const log = await evaluate(`(async()=>{
+    const scroller=document.querySelector('#dl-scroll'),body=document.querySelector('#dl-body');
+    for(let i=0;i<100&&!body.textContent;i++)await new Promise(r=>setTimeout(r,20));
+    scroller.focus(); return {raw:body.textContent===__logRawText,focus:document.activeElement===scroller,horizontal:scroller.scrollWidth-scroller.clientWidth,vertical:scroller.scrollHeight>scroller.clientHeight,earlier:document.querySelector('#dl-earlier').getClientRects().length};
+  })()`);
+  assert.deepEqual(log, { raw:true, focus:true, horizontal:0, vertical:true, earlier:0 });
+  await call('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await evaluate(`page('items')`);
+  for (const layout of ['posterCard', 'thumbCard']) {
+    const hits = await evaluate(`(()=>{
+      const select=document.querySelector('#item-layout');select.value='${layout}';select.dispatchEvent(new Event('change',{bubbles:true}));
+      const card=document.querySelector('#wall article');card.scrollIntoView({block:'center'});
+      return ['[data-quickplay]', '[data-open]'].map(selector=>{
+        const el=card.querySelector(selector),r=el.getBoundingClientRect();
+        return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest(selector)===el;
+      });
+    })()`);
+    assert.deepEqual(hits, [true,true], layout);
+  }
+  const collection = await evaluate(`(async()=>{
+    const name='Archive'.repeat(30);
+    window.__collectionItems=[{Id:'boxset:QUFB',Name:name,Type:'BoxSet',IsFolder:true,ChildCount:2}];
+    history.replaceState({},'',location.pathname+'?view=collections#items');await pageItems();
+    const card=document.querySelector('.collection-card');
+    const mark=card.querySelector('.collection-mark').getBoundingClientRect();
+    const caption=card.querySelector('.wall-caption small').getBoundingClientRect();
+    card.click();
+    for(let i=0;i<60&&!document.querySelector('#collection-title');i++)await new Promise(r=>setTimeout(r,15));
+    return {separate:mark.bottom<=caption.top,title:document.querySelector('#collection-title')?.textContent===name,scroll:document.documentElement.scrollWidth};
+  })()`);
+  assert.equal(collection.separate, true);
+  assert.equal(collection.title, true);
+  assert.ok(collection.scroll <= 321, `long collection title at 320px: ${collection.scroll}`);
+  assert.equal(await evaluate(`__calls.filter(c=>c.method!=='GET').length`), 0);
+  assert.deepEqual(await evaluate('__errors'), []);
+});
+
 test('完整前端：桌面与移动端页面布局、渐进表单和触控导航', { timeout: 120000 }, async t => {
   if (!available(t)) return;
   const { call, evaluate } = await browser(t);
   await call('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'reduce' }] });
-  for (const width of [1440, 768, 390, 360, 320]) {
+  for (const width of [1440, 861, 860, 768, 600, 390, 360, 320]) {
     await call('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 860 });
-    for (const name of ['overview', 'libraries', 'settings', 'scrape', 'translate', 'scheduled', 'items']) {
+    for (const name of ['overview', 'libraries', 'settings', 'scrape', 'translate', 'scheduled', 'items', 'tasks', 'logs', 'firewall']) {
       const actual = await evaluate(`(async()=>{await page('${name}');await new Promise(r=>setTimeout(r,250));return {width:innerWidth,scroll:document.documentElement.scrollWidth,error:document.querySelector('#content').innerText,errors:__errors.slice()};})()`);
       assert.equal(actual.width, width, name);
       assert.ok(actual.scroll <= width + 1, `${name} at ${width}: scrollWidth=${actual.scroll}`);
       assert.deepEqual(actual.errors, [], name);
       assert.doesNotMatch(actual.error, /加载失败|请求失败|TypeError|ReferenceError/);
       if (name === 'overview') {
-        const metrics = await evaluate(`(()=>{const r=document.querySelector('#overview-dashboard');return {root:!!r,live:r?.getAttribute('aria-live'),sample:document.querySelector('[data-dash="p95"]')?.textContent,charts:r?.querySelectorAll('svg[role="img"]').length,axes:[...r.querySelectorAll('.dash-axis')].map(n=>parseFloat(getComputedStyle(n).fontSize)*n.getScreenCTM().a),controls:[...r.querySelectorAll('.dash-toolbar button')].filter(b=>b.getClientRects().length).map(b=>({h:b.getBoundingClientRect().height}))};})()`);
-        assert.equal(metrics.root,true); assert.equal(metrics.live,'off'); assert.equal(metrics.sample,'20'); assert.equal(metrics.charts,2); assert.ok(metrics.axes.every(size=>size>=11.99),'real CSS axis size '+width+': '+metrics.axes);
-        assert.ok(metrics.controls.every(b=>b.h>=43.99),`dashboard touch controls at ${width}`);
-        const bento = await evaluate(`(()=>{const r=document.querySelector('#overview-dashboard'), cards=[...r.querySelectorAll('.dash-card')], main=getComputedStyle(r.querySelector('.dash-main'));return {columns:getComputedStyle(r).gridTemplateColumns.split(' ').length,grids:[r,...r.querySelectorAll('*')].filter(e=>getComputedStyle(e).display==='grid').length,first:cards[0].querySelector('h2').textContent,backgrounds:[...new Set(cards.map(e=>getComputedStyle(e).backgroundColor))],radii:[...new Set(cards.map(e=>getComputedStyle(e).borderRadius))],row:main.gridRowStart,col:main.gridColumnStart,service:r.querySelectorAll('.dash-service-card').length,scan:r.querySelector('#overview-scan').textContent};})()`);
-        assert.equal(bento.columns, width > 1100 ? 4 : width > 650 ? 2 : 1);
-        assert.ok(bento.grids >= 5, 'explicit component grids'); assert.equal(bento.first, '媒体库状态');
-        assert.deepEqual(bento.backgrounds, ['rgb(21, 21, 23)']); assert.equal(bento.radii.length, 1);
-        assert.equal(bento.row, 'auto'); assert.equal(bento.col, width > 650 ? 'span 2' : 'auto');
-        assert.equal(bento.service, 4); assert.match(bento.scan, /测试媒体库 · 42 \/ 120/);
+        const metrics = await evaluate(`(async()=>{
+          const r=document.querySelector('#overview-dashboard');
+          const live=r.querySelector('#dash-tab-live');
+          const defaultLive=live.getAttribute('aria-selected')==='true';
+          const tabs=[...r.querySelectorAll('[role=tab]')].map(e=>e.getBoundingClientRect());
+          r.querySelector('#dash-tab-trends').click();
+          const charts=[...r.querySelectorAll('.dash-chart')].filter(e=>e.getBoundingClientRect().width);
+          for(let i=0;i<100;i++) {
+            await new Promise(requestAnimationFrame);
+            if(charts.every(e=>Math.abs(e.querySelector('svg')?.viewBox.baseVal.width-e.getBoundingClientRect().width)<0.01)) break;
+          }
+          return {defaultLive,live:r.getAttribute('aria-live'),sample:r.querySelector('[data-dash="p95"]').textContent,
+            charts:charts.length,expectedCharts:r.getBoundingClientRect().width>=884?2:1,
+            axes:charts.flatMap(chart=>[...chart.querySelectorAll('.dash-axis')].map(n=>parseFloat(getComputedStyle(n).fontSize)*n.getScreenCTM().a)),
+            controls:[...r.querySelectorAll('.dash-toolbar button,[data-dash="wide"],.dash-toolbar summary')].filter(b=>b.checkVisibility()).map(b=>b.getBoundingClientRect().height),
+            tabRow:tabs.length===4&&tabs.every(tab=>tab.top===tabs[0].top&&tab.height>=44),
+            backgrounds:[...new Set([...r.querySelectorAll('.dash-card')].map(e=>getComputedStyle(e).backgroundColor))],
+            scan:r.querySelector('#overview-scan').textContent};})()`);
+        assert.equal(metrics.defaultLive,true); assert.equal(metrics.live,'off'); assert.equal(metrics.sample,'20'); assert.equal(metrics.charts,metrics.expectedCharts);
+        assert.ok(metrics.axes.length&&metrics.axes.every(size=>size>=11.99),'real CSS axis size '+width+': '+metrics.axes);
+        assert.ok(metrics.controls.every(h=>h>=43.99)&&metrics.tabRow,`dashboard touch controls and single tab row at ${width}`);
+        assert.deepEqual(metrics.backgrounds, ['rgb(21, 21, 23)']); assert.match(metrics.scan, /测试媒体库 · 42 \/ 120/);
         const switched=await evaluate(`(async()=>{document.querySelector('[data-window="5"]').click();document.querySelector('[data-window="60"]').click();await new Promise(r=>setTimeout(r,40));return {selected:document.querySelector('[data-window="60"]').getAttribute('aria-pressed'),rows:document.querySelectorAll('[data-dash="samples"] tr').length,scroll:document.documentElement.scrollWidth};})()`);
         assert.equal(switched.selected,'true');assert.equal(switched.rows,60);assert.ok(switched.scroll<=width+1);
         const pause=await evaluate(`(()=>{const b=document.querySelector('[data-dash="pause"]');b.click();return {pressed:b.getAttribute('aria-pressed'),state:document.querySelector('[data-dash="state"]').textContent};})()`);
@@ -881,6 +1235,8 @@ test('完整前端：桌面与移动端页面布局、渐进表单和触控导�
         const state = await evaluate(`(()=>{const buttons=[...document.querySelectorAll('.settings-nav button')];return {count:buttons.length,shown:[...document.querySelectorAll('.settings-category')].filter(e=>!e.hidden).length};})()`);
         assert.ok(state.count >= 4, 'settings categories available');
         assert.equal(state.shown, 1, 'one settings category at a time');
+        const chrome = await evaluate(`(()=>{const nav=document.querySelector('.settings-nav'),panel=document.querySelector('.settings-category:not([hidden]) > .panel'),active=getComputedStyle(nav.querySelector('[aria-pressed="true"]')),inactive=getComputedStyle(nav.querySelector('[aria-pressed="false"]'));return {flat:getComputedStyle(panel).boxShadow==='none',selected:active.borderBlockEndColor!==inactive.borderBlockEndColor,touch:[...nav.children].every(b=>b.getBoundingClientRect().height>=44)};})()`);
+        assert.deepEqual(chrome, { flat:true, selected:true, touch:true }, `settings visual hierarchy at ${width}`);
         const categories = await evaluate(`[...document.querySelectorAll('[data-settings-category]')].map(b=>b.dataset.settingsCategory)`);
         for (const category of categories) {
           const result = await evaluate(`(()=>{document.querySelector('[data-settings-category="${category}"]').click();return {shown:[...document.querySelectorAll('.settings-category')].filter(e=>!e.hidden).length,scroll:document.documentElement.scrollWidth,selected:document.querySelector('[data-settings-category="${category}"]').getAttribute('aria-pressed')};})()`);
@@ -893,8 +1249,18 @@ test('完整前端：桌面与移动端页面布局、渐进表单和触控导�
       if (name === 'scheduled') {
         const state = await evaluate(`(()=>{const form=document.querySelector('#sched-form'),details=form.closest('details');return {collapsed:!!details&&!details.open,first:document.querySelector('#content').innerText.indexOf('已配置任务')<document.querySelector('#content').innerText.indexOf('新建计划任务')};})()`);
         assert.equal(state.collapsed, true); assert.equal(state.first, true);
-        const editing = await evaluate(`(async()=>{const b=document.querySelector('[data-role="edit"]');b.click();await new Promise(r=>setTimeout(r,50));const focused=document.activeElement.id;document.querySelector('#sched-cancel').click();await new Promise(r=>setTimeout(r,50));const r=document.querySelector('[data-role="run"]').getBoundingClientRect();return {focused,restored:document.activeElement.dataset.role,x:r.x,right:r.right};})()`);
-        assert.equal(editing.focused,'s-name'); assert.equal(editing.restored,'edit');
+        const editing = await evaluate(`(async()=>{
+          const manage=document.querySelector('[data-scheduled-manage]'),group=manage.parentElement;
+          const edit=group.querySelector('[data-role="edit"]'),del=group.querySelector('[data-role="del"]');
+          const collapsed=!group.open&&!edit.checkVisibility()&&!del.checkVisibility();
+          manage.click();const expanded=edit.checkVisibility()&&del.checkVisibility();edit.click();
+          await new Promise(r=>setTimeout(r,50));const focused=document.activeElement.id;
+          document.querySelector('#sched-cancel').click();await new Promise(r=>setTimeout(r,50));
+          const r=document.querySelector('[data-role="run"]').getBoundingClientRect();
+          return {collapsed,expanded,focused,restored:document.activeElement.dataset.scheduledManage===manage.dataset.scheduledManage,x:r.x,right:r.right};
+        })()`);
+        assert.equal(editing.collapsed,true); assert.equal(editing.expanded,true);
+        assert.equal(editing.focused,'s-name'); assert.equal(editing.restored,true);
         if(width<=650){assert.ok(editing.x>=0&&editing.right<=width,'primary action visible without horizontal scrolling');}
       }
       if (name === 'scrape') {
@@ -903,6 +1269,8 @@ test('完整前端：桌面与移动端页面布局、渐进表单和触控导�
       const expanded = await evaluate(`(async()=>{const nodes=[...document.querySelectorAll('#content details')];nodes.forEach(d=>d.open=true);await new Promise(r=>setTimeout(r,20));const scroll=document.documentElement.scrollWidth;nodes.forEach(d=>d.open=false);return scroll;})()`);
       assert.ok(expanded <= width + 1, `expanded ${name} at ${width}: ${expanded}`);
       if (name === 'items') {
+        const chrome = await evaluate(`(()=>{const wall=document.querySelector('.media-wall'),nav=wall.querySelector('.wall-view-switch'),active=getComputedStyle(nav.querySelector('[aria-pressed="true"]')),inactive=getComputedStyle(nav.querySelector('[aria-pressed="false"]'));return {flat:getComputedStyle(wall).boxShadow==='none',title:document.getElementById(wall.getAttribute('aria-labelledby')).textContent,count:wall.querySelector('#wall').previousElementSibling.id,selected:active.borderColor!==inactive.borderColor,search:wall.querySelector('#item-search').getClientRects().length};})()`);
+        assert.deepEqual(chrome, { flat:true, title:'媒体墙', count:'wall-count', selected:true, search:1 }, `media wall visual hierarchy at ${width}`);
         await evaluate(`document.querySelector('.wall-maintenance').open=true;document.querySelector('#wall-translate-toggle').click()`);
         const hits = await evaluate(`(()=>{return [...document.querySelectorAll('.wall-card:first-child [data-more],.wall-card:first-child [data-translate-select]')].map(b=>{b.scrollIntoView({block:'center'});const target=b.matches('input')?b.closest('label'):b;target.scrollIntoView({block:'center'});const r=target.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {ok:hit===target||target.contains(hit),width:r.width,height:r.height,button:b.tagName==='BUTTON'};});})()`);
         assert.equal(hits.length,2);if(width<=860)assert.ok(hits.every(h=>h.ok),`card hit targets at ${width}: ${JSON.stringify(hits)}`);
@@ -1481,6 +1849,35 @@ test('实心强调控件：详情保存与媒体库添加在各视口及交互�
   }
 });
 
+test('手机总览：运行中的扫描在正文内，不遮挡任一分区', {timeout:60000}, async t => {
+  if (!available(t)) return;
+  const {call,evaluate}=await browser(t);
+  await evaluate(`(async()=>{await page('overview');stopScanPolling();stopDashboardPolling();
+    renderScanProgress({running:true,total:120,done:42,library_name:'测试媒体库'});
+    window.originalScanPanel=scanPanel;
+  })()`);
+  for (const width of [320,390]) {
+    await call('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false});
+    const layout=await evaluate(`(()=>{
+      window.scrollTo(0,0);
+      const box=e=>e.getBoundingClientRect();
+      const tabs=[...document.querySelectorAll('.dash-tabs button')];
+      const panelStates=tabs.map(tab=>{
+        tab.click();
+        const panel=document.getElementById(tab.getAttribute('aria-controls'));
+        return {visible:!panel.hidden,clear:box(scanPanel).bottom<=box(panel).top};
+      });
+      return {panelStates,static:getComputedStyle(scanPanel).position,readout:scanCount.textContent,
+        noOverflow:document.documentElement.scrollWidth<=innerWidth,
+        sameHeaderRow:box(document.querySelector('#logout')).top<box(document.querySelector('.page-heading')).bottom};
+    })()`);
+    assert.deepEqual(layout.panelStates,Array(4).fill({visible:true,clear:true}),String(width));
+    assert.equal(layout.static,'static'); assert.equal(layout.readout,'42/120');
+    assert.ok(layout.noOverflow); assert.ok(layout.sameHeaderRow);
+  }
+  assert.deepEqual(await evaluate(`(async()=>{await page('libraries');return [scanPanel===originalScanPanel,getComputedStyle(scanPanel).position,scanCount.textContent];})()`),[true,'fixed','42/120']);
+});
+
 test('扫描原生progress：确定/未知/受限/错误与长内容窄屏、键盘收起', {timeout:60000}, async t => {
   if (!available(t)) return;
   const {call,evaluate}=await browser(t);
@@ -1611,4 +2008,51 @@ test('任务徽标：succeeded与success样式一致，窄列进行中不拆行'
       fs.writeFileSync(process.env.TASK_BADGE_SCREENSHOT,Buffer.from(image.data,'base64'));
     }
   }
+});
+
+
+test('单库封面预览只读，应用和撤销限定当前库，自定义图不覆盖', {timeout:60000}, async t => {
+  if (!available(t)) return;
+  const {evaluate}=await browser(t);
+  const got=await evaluate(`(async()=>{
+    await page('libraries');
+    const trigger=document.querySelector('[data-lib-cover-preview="1"]');
+    const pause=()=>new Promise(r=>setTimeout(r,30));
+    trigger.click(); await pause();
+    const preview=document.querySelector('[data-cover-preview]');
+    const source=document.querySelector('[data-cover-source]');
+    const apply=document.querySelector('[data-cover-apply]');
+    const revert=document.querySelector('[data-cover-revert]');
+    const initial={shown:!preview.hidden,source:source.textContent,writes:__calls.filter(c=>c.url.includes('-cover/')&&c.method==='POST').length};
+    apply.click(); await pause();
+    const applied=!revert.hidden&&source.textContent.includes('拼贴');
+    revert.click(); await pause();
+    const reverted=revert.hidden&&source.textContent.includes('代表影片图');
+    document.querySelector('#cover-preview-dialog').close(); await pause();
+    window.__coverSource='directory';
+    document.querySelector('[data-lib-cover-preview="1"]').click(); await pause();
+    return {initial,applied,reverted,protected:document.querySelector('[data-cover-apply]').disabled,writes:__calls.filter(c=>c.url.includes('-cover/')&&c.method==='POST').map(c=>c.url)};
+  })()`);
+  assert.deepEqual(got.initial,{shown:true,source:'当前封面：代表影片图',writes:0});
+  assert.equal(got.applied,true); assert.equal(got.reverted,true); assert.equal(got.protected,true);
+  assert.deepEqual(got.writes,['/api/admin/library-cover/run','/api/admin/library-cover/revert']);
+});
+
+test('任务记录按媒体库显示清理原因与待处理入口', {timeout:60000}, async t => {
+  if (!available(t)) return;
+  const {evaluate}=await browser(t);
+  const result=await evaluate(`(async()=>{
+    window.__taskItems=[{id:19,type:'scan',status:'failed',result:{library_results:[
+      {name:'本地库',library_item_id:'1000000000001',added:2,added_pending:1,updated:3,source_updated:1,materials_updated:2,deleted:0,cleanup_performed:true},
+      {name:'挂载库',library_item_id:'1000000000002',added:0,updated:0,deleted:0,cleanup_reason:'empty_inventory'}]}}];
+    await page('tasks');
+    const list=document.querySelector('.scan-library-results');
+    return {text:list.textContent,link:list.querySelector('a').getAttribute('href')};
+  })()`);
+  assert.match(result.text,/本地库.*新增 2.*索引更新 3/);
+  assert.match(result.text,/播放源变更 1/);
+  assert.match(result.text,/仅资料更新 2/);
+  assert.doesNotMatch(result.text,/原因未判定/);
+  assert.match(result.text,/未执行缺失索引清理：目录为空/);
+  assert.equal(result.link,'?library_id=1000000000001&status=pending#items');
 });

@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
+
+	"emby-go/internal/store"
 )
 
 // 本文件按 /root/src/EmbyRestApiDocs 的端点契约验证 §4.21 补齐的端点。
@@ -281,9 +284,14 @@ func TestEmbyDocLegacyPlayingItems(t *testing.T) {
 
 // TestEmbyDocSessionsAndAPIKeys 校验 /Sessions 与 /Auth/Keys 三条。
 func TestEmbyDocSessionsAndAPIKeys(t *testing.T) {
-	_, ts, token := contractEnv(t)
+	app, ts, token := contractEnv(t)
+	if _, err := app.db.RecordPlaybackEvent(store.PlaybackEvent{
+		SessionKey: "expired", MovieID: 1, Kind: store.PlaybackStart, Now: time.Now().Add(-6 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
 
-	// 无播放时 /Sessions 是空数组（不是 null）。
+	// 仅剩过期会话时 /Sessions 是空数组（不是 null）。
 	resp, body := embyRaw(t, ts, http.MethodGet, "/Sessions", token, "")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("/Sessions = %d (%s)", resp.StatusCode, body)

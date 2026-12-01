@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	"emby-go/internal/store"
 )
 
 // libraryCoverRequest 是媒体库封面 run 端点的请求体，字段含义与合集版一致，
@@ -97,6 +99,30 @@ func (a *App) adminLibraryCoverRun(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusAccepted, accepted)
+}
+
+func (a *App) adminLibraryCoverInfo(c *gin.Context) {
+	id, err := parseLibraryID(c.Query("library"))
+	if err != nil {
+		apiError(c, http.StatusBadRequest, "invalid library")
+		return
+	}
+	library, err := a.db.Library(id)
+	if err != nil {
+		if store.NotFound(err) {
+			apiError(c, http.StatusNotFound, "library not found")
+		} else {
+			apiError(c, http.StatusServiceUnavailable, "library unavailable")
+		}
+		return
+	}
+	applied, _, err := a.db.AppliedLibraryCover(id)
+	if err != nil {
+		apiError(c, http.StatusServiceUnavailable, "cover unavailable")
+		return
+	}
+	_, source := a.resolveLibraryCover(library, applied)
+	c.JSON(http.StatusOK, gin.H{"source": source})
 }
 
 // adminLibraryCoverPreview 当场生成（或复用缓存）一个媒体库的封面并回传字节。

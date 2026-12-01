@@ -73,6 +73,21 @@ func mediaInfoPath(strmPath string) string {
 //
 // 不在此处比较 ProbeVersion：版本判定留给调用方，便于区分「跳过」与「可本地升级」。
 func loadMediaInfo(strmPath, source, sourceHash string) (mediaInfoFile, bool) {
+	file, ok := readMediaInfoSidecar(strmPath)
+	if !ok || !file.matchesSource(source, sourceHash) {
+		return mediaInfoFile{}, false
+	}
+	return file, true
+}
+
+func (file mediaInfoFile) matchesSource(source, hash string) bool {
+	if file.SourceHash != "" {
+		return file.SourceHash == hash
+	}
+	return file.Source != "" && file.Source == source
+}
+
+func readMediaInfoSidecar(strmPath string) (mediaInfoFile, bool) {
 	sidecar, err := regularfile.Open(mediaInfoPath(strmPath))
 	if err != nil {
 		return mediaInfoFile{}, false
@@ -86,10 +101,7 @@ func loadMediaInfo(strmPath, source, sourceHash string) (mediaInfoFile, bool) {
 	if err := json.Unmarshal(raw, &file); err != nil {
 		return mediaInfoFile{}, false
 	}
-	if len(file.FFProbe) == 0 {
-		return mediaInfoFile{}, false
-	}
-	if file.SourceHash != "" && file.SourceHash != sourceHash || file.SourceHash == "" && (file.Source == "" || file.Source != source) {
+	if len(file.FFProbe) == 0 || file.SourceHash == "" && file.Source == "" {
 		return mediaInfoFile{}, false
 	}
 	return file, true
@@ -147,12 +159,20 @@ func mediaBaseName(source string) string {
 }
 
 // readMediaInfoFile validates the cache against the current STRM before display.
-func readMediaInfoFile(strmPath string) (mediaInfoFile, bool) {
+// The third result distinguishes a proven mismatch from an absent or unreadable probe.
+func readMediaInfoFile(strmPath string) (mediaInfoFile, bool, bool) {
 	url, hash, err := scanner.ReadSourceWithHash(strmPath)
 	if err != nil {
-		return mediaInfoFile{}, false
+		return mediaInfoFile{}, false, false
 	}
-	return loadMediaInfo(strmPath, url, hash)
+	file, ok := readMediaInfoSidecar(strmPath)
+	if !ok {
+		return mediaInfoFile{}, false, false
+	}
+	if !file.matchesSource(url, hash) {
+		return mediaInfoFile{}, false, true
+	}
+	return file, true, false
 }
 
 // removeMediaInfo 删除缓存；源文件已消失时清理陈旧缓存用。

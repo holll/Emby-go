@@ -113,7 +113,7 @@ test('scan groups are independent from movie counters; zero changes and cleanup 
       total: 20, done: 17, success: 10, failed: 1, unchanged_groups: 1, added: 0, updated: 2, deleted: 0,
       incomplete: true, cleanup_performed: false });
     assert.equal(els.count.textContent, '2/5 组'); assert.equal(els.fill.attributes.value, '40');
-    assert.match(els.title.textContent, /存在错误/); assert.match(els.detail.textContent, /未变化 1 · 新增 0 · 更新 2 · 删除 0/);
+    assert.match(els.title.textContent, /存在错误/); assert.match(els.detail.textContent, /未变化 1 · 新增 0 · 索引更新 2 · 删除 0/);
     assert.match(els.detail.textContent, /未执行缺失索引清理（保留原索引）/); assert.match(els.detail.textContent, /部分成果已保留/);
     assert.equal(els.panel.dataset.state, 'error'); // Terminal failures are not presented as success.
   }

@@ -67,11 +67,12 @@ type ActivePlaybackSession struct {
 	PositionTicks int64
 }
 
-// ActivePlaybackSessions 返回所有未停止的播放会话，最近开始的在前。
-// 只读、无事务：/Sessions 是展示型端点，读到稍旧的快照没有副作用。
-func (s *Store) ActivePlaybackSessions() ([]ActivePlaybackSession, error) {
+// ActivePlaybackSessions 返回最近五分钟内上报过、且尚未停止的播放会话，最近开始的在前。
+// 超时只影响展示，不改变会话的停止状态。
+func (s *Store) ActivePlaybackSessions(now time.Time) ([]ActivePlaybackSession, error) {
+	cutoff := now.Add(-5 * time.Minute).UTC().Format(time.RFC3339)
 	rows, err := s.db.Query(`SELECT session_key,user_id,movie_id,COALESCE(device_id,''),started_at,position_ticks
-		FROM playback_sessions WHERE stopped=0 ORDER BY started_at DESC`)
+		FROM playback_sessions WHERE stopped=0 AND last_activity_at>? ORDER BY started_at DESC`, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -180,15 +181,15 @@ func (s *Store) RecordPlaybackEvent(ev PlaybackEvent) (PlaybackResult, error) {
 			return tx.QueryRow(`SELECT play_count FROM userdata WHERE user_id=? AND movie_id=?`, userID, ev.MovieID).Scan(&out.PlayCount)
 		case PlaybackStart, PlaybackProgress:
 			var seq int64
-			err := tx.QueryRow(`INSERT INTO playback_sessions(session_key,user_id,movie_id,device_id,started_at,last_event_seq,position_ticks,stopped)
-				VALUES(?,?,?,?,?,1,?,0)
+			err := tx.QueryRow(`INSERT INTO playback_sessions(session_key,user_id,movie_id,device_id,started_at,last_activity_at,last_event_seq,position_ticks,stopped)
+				VALUES(?,?,?,?,?,?,1,?,0)
 				ON CONFLICT(user_id,session_key) DO UPDATE SET last_event_seq=playback_sessions.last_event_seq+1,
-					position_ticks=excluded.position_ticks, device_id=excluded.device_id,
+					position_ticks=excluded.position_ticks, device_id=excluded.device_id, last_activity_at=excluded.last_activity_at,
 					started_at=CASE WHEN ?='start' THEN excluded.started_at ELSE playback_sessions.started_at END,
 					stopped=CASE WHEN ?='start' THEN 0 ELSE playback_sessions.stopped END
 				WHERE ?='start' OR playback_sessions.stopped=0
 				RETURNING last_event_seq`,
-				key, userID, ev.MovieID, ev.DeviceID, nowText, ev.PositionTicks, string(ev.Kind), string(ev.Kind), string(ev.Kind)).Scan(&seq)
+				key, userID, ev.MovieID, ev.DeviceID, nowText, nowText, ev.PositionTicks, string(ev.Kind), string(ev.Kind), string(ev.Kind)).Scan(&seq)
 			if errors.Is(err, sql.ErrNoRows) {
 				// 停止后的迟到 Progress：忽略，不复活会话、不覆盖停止标记。
 				return nil

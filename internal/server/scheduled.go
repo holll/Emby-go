@@ -29,13 +29,15 @@ import (
 
 // scheduledTypes 已接入调度器的任务类型。
 var scheduledTypes = map[string]string{
-	"scan":           "扫描媒体库",
-	"reindex":        "重建索引",
-	"probe":          "媒体信息探测",
-	"scrape":         "内置刮削",
-	"scrape_avatars": "演员头像补全",
-	"translate":      "独立翻译",
-	"sprites":        "雪碧图生成",
+	"scan":             "扫描媒体库",
+	"reindex":          "重建索引",
+	"probe":            "媒体信息探测",
+	"scrape":           "内置刮削",
+	"scrape_avatars":   "演员头像补全",
+	"translate":        "独立翻译",
+	"sprites":          "雪碧图生成",
+	"cover_library":    "媒体库拼贴封面",
+	"cover_collection": "合集拼贴封面",
 }
 
 // scheduledView 计划任务列表项：定义 + 下次执行时间。
@@ -56,6 +58,8 @@ func (a *App) runScheduledTask(ctx context.Context, task scheduler.Task) error {
 	switch task.Type {
 	case "sprites":
 		return a.runScheduledSprites(ctx, task)
+	case "cover_library", "cover_collection":
+		return a.runScheduledCover(task)
 	case "scan", "reindex":
 		return a.runScheduledScan(task)
 	case "probe":
@@ -69,6 +73,48 @@ func (a *App) runScheduledTask(ctx context.Context, task scheduler.Task) error {
 	default:
 		return fmt.Errorf("不支持的任务类型 %q", task.Type)
 	}
+}
+
+func (a *App) runScheduledCover(task scheduler.Task) error {
+	var targets []coverTarget
+	if task.Type == "cover_collection" {
+		names, err := a.db.Collections(a.collectionMinMovies())
+		if err != nil {
+			return err
+		}
+		targets = collectionTargets(names)
+	} else {
+		id, err := scheduledLibraryID(task.Params)
+		if err != nil {
+			return err
+		}
+		if id == 0 {
+			libraries, err := a.db.Libraries()
+			if err != nil {
+				return err
+			}
+			for _, library := range libraries {
+				targets = append(targets, coverTarget{Kind: coverTargetLibrary, ID: library.ID, Name: library.Name})
+			}
+		} else {
+			library, err := a.db.Library(id)
+			if err != nil {
+				return err
+			}
+			targets = []coverTarget{{Kind: coverTargetLibrary, ID: id, Name: library.Name}}
+		}
+	}
+	if len(targets) == 0 {
+		return scheduledBusy("没有可生成封面的目标")
+	}
+	_, run, err := a.prepareCoverTask(targets, coverOptions{Reflection: true, Apply: true}, "apply")
+	if errors.Is(err, errCoverTaskBusy) {
+		return scheduledBusy(err.Error())
+	}
+	if err != nil {
+		return err
+	}
+	return run()
 }
 
 // —— 日志辅助：开始/结束/跳过都要说清「跑了哪个范围、为什么没跑」——
@@ -147,7 +193,11 @@ func (a *App) runScheduledScan(task scheduler.Task) error {
 			"reason", err.Error(), "elapsed", time.Since(start).Round(time.Millisecond).String())
 		return scheduledBusy(err.Error())
 	}
-	a.finishTask(taskID, err)
+	raw, marshalErr := json.Marshal(result)
+	if marshalErr != nil {
+		slog.Warn("任务摘要结果序列化失败", "task_id", taskID, "error", marshalErr)
+	}
+	a.finishTaskWithResult(taskID, err, string(raw))
 	elapsed := time.Since(start).Round(time.Millisecond).String()
 	if err != nil {
 		slog.Error("计划任务扫描失败", "task", task.Name, "type", task.Type, "scope", scope,
@@ -308,6 +358,11 @@ func scheduledScanParams(raw map[string]any) (int64, scanner.ScanMode, error) {
 			return 0, "", fmt.Errorf("scan mode must be full or incremental")
 		}
 	}
+	libraryID, err := scheduledLibraryID(raw)
+	return libraryID, mode, err
+}
+
+func scheduledLibraryID(raw map[string]any) (int64, error) {
 	libraryID := int64(0)
 	if value, present := raw["library_id"]; present {
 		var err error
@@ -325,10 +380,10 @@ func scheduledScanParams(raw map[string]any) (int64, scanner.ScanMode, error) {
 			}
 		}
 		if err != nil || libraryID < 0 {
-			return 0, "", fmt.Errorf("scan library_id must be nonnegative")
+			return 0, fmt.Errorf("scan library_id must be nonnegative")
 		}
 	}
-	return libraryID, mode, nil
+	return libraryID, nil
 }
 
 // normalizeParams 按任务类型把请求参数整理成规范 JSON：sprites 只保留认识的键，
@@ -337,6 +392,19 @@ func scheduledScanParams(raw map[string]any) (int64, scanner.ScanMode, error) {
 func normalizeParams(kind string, raw map[string]any) (string, error) {
 	out := map[string]any{}
 	switch kind {
+	case "cover_library", "cover_collection":
+		for key := range raw {
+			if kind != "cover_library" || key != "library_id" {
+				return "", fmt.Errorf("不支持的封面计划参数 %q", key)
+			}
+		}
+		if kind == "cover_library" {
+			id, err := scheduledLibraryID(raw)
+			if err != nil {
+				return "", err
+			}
+			out["library_id"] = id
+		}
 	case "sprites":
 		params, err := parseScheduledSpriteParams(raw)
 		if err != nil {

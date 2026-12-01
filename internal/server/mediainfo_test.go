@@ -141,6 +141,13 @@ func TestMediaInfoInvalidatesOnSTRMChange(t *testing.T) {
 	}
 	check(partPlayback, "") // must not borrow the main file's h264 metadata
 	check(detail, `"Codec":"h264"`)
+	status, raw := doJSON(t, ts, http.MethodGet, "/api/admin/items/"+mainID+"/detail", token, "")
+	var admin struct {
+		Files []detailFile `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &admin); err != nil || status != 200 || len(admin.Files) != 2 || admin.Files[0].SourceChanged || !admin.Files[1].SourceChanged || admin.Files[1].Probed {
+		t.Fatalf("detail must mark only the changed part: %d %s (%v)", status, raw, err)
+	}
 
 	writeFile(t, main, "https://fixture.invalid/c.mp4\n")
 	for _, path := range []string{detail, list, mainPlayback, partPlayback} {

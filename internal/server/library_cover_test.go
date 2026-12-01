@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -289,4 +290,36 @@ func TestLibraryCoverAutoRunsAfterScan(t *testing.T) {
 	if _, ok := covers[library.ID]; !ok {
 		t.Fatalf("自动触发应写入媒体库生效记录: %v", covers)
 	}
+}
+
+func TestCoverInfoTracksResolvedSource(t *testing.T) {
+	app, ts, token := collectionCoverFixture(t, map[string]bool{"a": true, "b": true})
+	library := onlyLibrary(t, app)
+	libraryPath := "/api/admin/library-cover/info?library=" + strconv.FormatInt(library.ID, 10)
+	collectionPath := "/api/admin/collection-cover/info?collection=" + neturl.QueryEscape("系列A")
+	check := func(path, source string) {
+		t.Helper()
+		response, body := embyCall(t, ts, "GET", path, token, "")
+		if response.StatusCode != 200 || body["source"] != source {
+			t.Fatalf("%s source = %d %+v, want %s", path, response.StatusCode, body, source)
+		}
+	}
+	check(libraryPath, "representative")
+	check(collectionPath, "representative")
+	for _, base := range []string{"library", "collection"} {
+		if code, raw := doJSON(t, ts, "POST", "/api/admin/"+base+"-cover/run", token, `{"all":true,"apply":true}`); code != http.StatusAccepted {
+			t.Fatalf("run %s: %d %s", base, code, raw)
+		}
+		waitCollectionCoverTask(t, app)
+	}
+	check(libraryPath, "collage")
+	check(collectionPath, "collage")
+	writePNGImage(t, filepath.Join(library.Path, "poster.png"), 64, 64)
+	check(libraryPath, "directory")
+	writeFile(t, filepath.Join(library.Path, "library-cover.webp"), "test upload")
+	check(libraryPath, "upload")
+	if code, raw := doJSON(t, ts, "POST", "/api/admin/collection-cover/revert", token, `{"collection":"系列A"}`); code != http.StatusOK {
+		t.Fatalf("revert: %d %s", code, raw)
+	}
+	check(collectionPath, "representative")
 }

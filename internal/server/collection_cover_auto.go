@@ -59,22 +59,33 @@ func (a *App) coverAuto(setting string) bool {
 // startCoverTask 登记并启动一次封面批量任务。手动端点与扫描后的自动触发共用
 // 这一条路径：同一时刻只允许一个任务，登记进 workerWG 保证关停时被 Wait 收齐。
 func (a *App) startCoverTask(targets []coverTarget, opts coverOptions, mode string) (coverTaskStatus, error) {
+	status, run, err := a.prepareCoverTask(targets, opts, mode)
+	if err != nil {
+		return status, err
+	}
+	go run()
+	return status, nil
+}
+
+// prepareCoverTask reserves the shared slot; HTTP runs the work in the
+// background, while cron waits for the actual result before recording success.
+func (a *App) prepareCoverTask(targets []coverTarget, opts coverOptions, mode string) (coverTaskStatus, func() error, error) {
 	a.coverTaskMu.Lock()
 	if a.rootCtx.Err() != nil {
 		a.coverTaskMu.Unlock()
-		return coverTaskStatus{}, errServerShuttingDown
+		return coverTaskStatus{}, nil, errServerShuttingDown
 	}
 	// 登记在已持有的状态锁内、置运行态之前：关停窗口里既不会留下「Running 但没人跑」
 	// 的状态，也不会出现 Add 与 workerWG.Wait 并发。
 	release, err := a.beginWorker()
 	if err != nil {
 		a.coverTaskMu.Unlock()
-		return coverTaskStatus{}, err
+		return coverTaskStatus{}, nil, err
 	}
 	if a.coverStatus.Running {
 		a.coverTaskMu.Unlock()
 		release()
-		return coverTaskStatus{}, errCoverTaskBusy
+		return coverTaskStatus{}, nil, errCoverTaskBusy
 	}
 	ctx, cancel := context.WithCancel(a.rootCtx)
 	label := targetKindLabel(targets)
@@ -98,8 +109,10 @@ func (a *App) startCoverTask(targets []coverTarget, opts coverOptions, mode stri
 	a.coverStatus = accepted
 	a.coverCancel = cancel
 	a.coverTaskMu.Unlock()
-	go func() { defer release(); a.executeCoverTargets(ctx, taskID, targets, opts) }()
-	return accepted, nil
+	return accepted, func() error {
+		defer release()
+		return a.executeCoverTargets(ctx, taskID, targets, opts)
+	}, nil
 }
 
 // targetKindLabel 是任务类型标签：目标全是同类就取该类，混着就标 mixed。

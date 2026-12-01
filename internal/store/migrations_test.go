@@ -146,7 +146,8 @@ func TestMigrationRejectsUnknownOrModifiedLedger(t *testing.T) {
 		"UPDATE schema_migrations SET checksum='tampered' WHERE version=13",
 		"UPDATE schema_migrations SET checksum='tampered' WHERE version=14",
 		"UPDATE schema_migrations SET checksum='tampered' WHERE version=15",
-		"INSERT INTO schema_migrations VALUES(25,'future','t0')",
+		"UPDATE schema_migrations SET checksum='tampered' WHERE version=25",
+		"INSERT INTO schema_migrations SELECT max(version)+1,'future','t0' FROM schema_migrations",
 	} {
 		t.Run(statement, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "check.db")

@@ -243,10 +243,11 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 		if err := health(); err != nil {
 			return fail(err)
 		}
+		state, hasBaseline := states[key]
+		previousFingerprint, baseline, _ := strings.Cut(state.Fingerprint, ":")
 		if mode == ScanModeIncremental {
-			if state, ok := states[key]; ok &&
-				state.FingerprintVersion == scanFingerprintVersion &&
-				state.Fingerprint == fingerprint &&
+			if hasBaseline && state.FingerprintVersion == scanFingerprintVersion &&
+				previousFingerprint == fingerprint &&
 				scanEvidenceMatches(state, evidence) {
 				for _, source := range state.Sources {
 					if source.ExpectedMovieID > 0 {
@@ -318,7 +319,11 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 		if err := health(); err != nil {
 			return fail(err)
 		}
-		commit, commitErr := s.CommitScanGroupCheckedContext(ctx, lib, key, fingerprint, scanFingerprintVersion, outcome, movieEntries, sourceEntries)
+		source, materials, err := inputs.updateSignatures()
+		if err != nil {
+			return fail(err)
+		}
+		commit, commitErr := s.CommitScanGroupCheckedContext(ctx, lib, key, fingerprint+":"+source+":"+materials, scanFingerprintVersion, outcome, movieEntries, sourceEntries)
 		if commitErr != nil {
 			result.Incomplete = true
 			return result, commitErr
@@ -341,7 +346,30 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 			}
 		}
 		result.Added += commit.Added
+		result.AddedPending += commit.AddedPending
 		result.Updated += commit.Updated
+		oldSource, oldMaterials, comparable := strings.Cut(baseline, ":")
+		comparable = comparable && state.FingerprintVersion == scanFingerprintVersion
+		if !comparable || oldMaterials != materials {
+			for _, image := range inputs.snapshot.Images {
+				if image.Present {
+					result.RefreshTags = append(result.RefreshTags, image.Path)
+				}
+			}
+			for _, file := range inputs.snapshot.NFOs {
+				if file.Present {
+					result.RefreshTags = append(result.RefreshTags, file.Path)
+				}
+			}
+		}
+		switch {
+		case comparable && oldSource != source:
+			result.SourceUpdated += commit.Updated
+		case comparable && oldMaterials != materials:
+			result.MaterialsUpdated += commit.Updated
+		default:
+			result.UnknownUpdated += commit.Updated
+		}
 		result.Deleted += commit.Deleted
 		result.IndexChanged = result.Added+result.Updated+result.Deleted > 0
 		maps.Copy(expected, commit.MovieIDs)
@@ -397,7 +425,11 @@ func (r *Result) Merge(other Result) {
 	r.GroupsDone += other.GroupsDone
 	r.UnchangedGroups += other.UnchangedGroups
 	r.Added += other.Added
+	r.AddedPending += other.AddedPending
 	r.Updated += other.Updated
+	r.SourceUpdated += other.SourceUpdated
+	r.MaterialsUpdated += other.MaterialsUpdated
+	r.UnknownUpdated += other.UnknownUpdated
 	r.Deleted += other.Deleted
 	r.IndexChanged = r.IndexChanged || other.IndexChanged
 	r.CleanupPerformed = r.CleanupPerformed || other.CleanupPerformed
@@ -746,6 +778,28 @@ func (inputs *groupInputs) fingerprint() (string, error) {
 	}
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// updateSignatures classifies committed groups without replacing their full
+// fingerprint (which includes every STRM byte and remains the skip criterion).
+func (inputs *groupInputs) updateSignatures() (string, string, error) {
+	snapshot := inputs.snapshot
+	sources := sha256.New()
+	members := make(map[string]string, len(inputs.members))
+	for _, member := range inputs.members {
+		members[member.candidate.path] = member.content
+	}
+	for _, source := range snapshot.Sources {
+		_, _ = fmt.Fprintf(sources, "%q %q %d %q\n", source.Path, source.Role, source.Part, members[source.Path])
+	}
+	materials, err := json.Marshal(struct {
+		NFOs   []nfoSnapshot
+		Images []imageSnapshot
+	}{snapshot.NFOs, snapshot.Images})
+	if err != nil {
+		return "", "", err
+	}
+	return hex.EncodeToString(sources.Sum(nil)), fmt.Sprintf("%x", sha256.Sum256(materials)), nil
 }
 
 // stillMatches preserves bounded-read errors so callers can distinguish an

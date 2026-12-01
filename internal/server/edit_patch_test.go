@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"emby-go/internal/nfo"
 )
@@ -97,6 +98,22 @@ func TestPendingLibraryMovieCanBeEdited(t *testing.T) {
 	if resp, body := embyCall(t, ts, "GET", "/emby/Users/1/Items/"+item, token, ""); resp.StatusCode != 200 || body["Name"] != "人工填写" {
 		t.Fatalf("manual movie missing via Emby: %d %+v", resp.StatusCode, body)
 	}
+	if err := app.db.MarkEditFailure(id, "INDEX_FAILED", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	recovery := strings.Replace(list, "status=pending", "status=index_recovery&search=人工填写", 1)
+	assertCount(recovery+externalLibraryID(lib.ID), 1)
+	assertCount(recovery+externalLibraryID(lib.ID+1), 0)
+	path := "/api/admin/items/" + item
+	resp, preview := embyCall(t, ts, "GET", path+"/detail?recovery=1", token, "")
+	digest, ok := preview["recovery"].(map[string]any)["nfo_sha256"].(string)
+	if resp.StatusCode != 200 || !ok || len(digest) != 64 {
+		t.Fatalf("recovery preview: %d %+v", resp.StatusCode, preview)
+	}
+	if resp, body := embyCall(t, ts, "POST", path+"/recover-edit", token, `{"nfo_sha256":"`+digest+`"}`); resp.StatusCode != 200 || body["indexed"] != true {
+		t.Fatalf("recovery failed: %d %+v", resp.StatusCode, body)
+	}
+	assertCount(recovery+externalLibraryID(lib.ID), 0)
 }
 
 func TestManualPatchRejectsBeforeWriting(t *testing.T) {

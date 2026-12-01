@@ -35,7 +35,7 @@ func (s *Store) IndexMovie(m Movie, size int64, mtime time.Time, actors []ActorR
 				return err
 			}
 		}
-		id, err = upsertMovieTx(tx, m, size, mtime)
+		id, err = upsertMovieTx(tx, m, size, mtime, true)
 		if err != nil {
 			return err
 		}
@@ -82,7 +82,7 @@ func (s *Store) IndexMovieUnreadableNFO(m Movie, size int64, mtime time.Time, no
 }
 
 func (s *Store) reindexUnreadableNFO(tx *sql.Tx, m Movie, size int64, mtime time.Time, note string) error {
-	id, err := upsertMovieTx(tx, m, size, mtime)
+	id, err := upsertMovieTx(tx, m, size, mtime, true)
 	if err != nil {
 		return err
 	}

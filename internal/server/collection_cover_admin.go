@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -156,7 +157,7 @@ func (a *App) adminCollectionCoverRun(c *gin.Context) {
 	c.JSON(http.StatusAccepted, accepted)
 }
 
-func (a *App) executeCoverTargets(ctx context.Context, taskID int64, targets []coverTarget, opts coverOptions) {
+func (a *App) executeCoverTargets(ctx context.Context, taskID int64, targets []coverTarget, opts coverOptions) (taskErr error) {
 	defer func() {
 		a.coverTaskMu.Lock()
 		s := &a.coverStatus
@@ -164,7 +165,6 @@ func (a *App) executeCoverTargets(ctx context.Context, taskID int64, targets []c
 		s.Current = ""
 		s.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 		s.Cancelled = ctx.Err() != nil
-		var taskErr error
 		switch {
 		case s.Cancelled:
 			s.Error = "任务已取消"
@@ -209,6 +209,7 @@ func (a *App) executeCoverTargets(ctx context.Context, taskID int64, targets []c
 		}
 		a.coverTaskMu.Unlock()
 	}
+	return nil
 }
 
 func (a *App) adminCollectionCoverStatus(c *gin.Context) {
@@ -273,6 +274,41 @@ func (a *App) adminCollectionCoverCancel(c *gin.Context) {
 	}
 	a.coverCancel()
 	c.JSON(http.StatusOK, gin.H{"instance_id": a.instanceID, "task_id": req.TaskID, "status": "cancelling"})
+}
+
+func (a *App) adminCollectionCoverInfo(c *gin.Context) {
+	name := strings.TrimSpace(c.Query("collection"))
+	if name == "" || len(name) > 256 {
+		apiError(c, http.StatusBadRequest, "invalid collection")
+		return
+	}
+	stats, ok := a.collectionStats(c, 0)
+	if !ok {
+		return
+	}
+	stat, ok := stats[name]
+	if !ok {
+		apiError(c, http.StatusNotFound, "collection not found")
+		return
+	}
+	cover, exists, err := a.db.AppliedCover(name)
+	if err != nil {
+		apiError(c, http.StatusServiceUnavailable, "cover unavailable")
+		return
+	}
+	source := "none"
+	if stat.Poster != "" {
+		source = "representative"
+	}
+	if exists {
+		if _, err := os.Stat(cover.Path); err == nil {
+			source = "collage"
+			if cover.Algorithm != collectionCoverAlgorithm {
+				source = "custom"
+			}
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"source": source, "protected": exists && cover.Algorithm != collectionCoverAlgorithm})
 }
 
 // adminCollectionCoverPreview 当场生成（或复用缓存）一个合集的封面并回传字节，

@@ -992,7 +992,8 @@ func (a *App) sourceMediaInfo(m store.Movie, strmPath string) nfoCacheEntry {
 	if strmPath == "" || strmPath == m.SourcePath {
 		return a.nfoEntry(m)
 	}
-	if file, ok := readMediaInfoFile(strmPath); ok {
+	file, ok, changed := readMediaInfoFile(strmPath)
+	if ok {
 		if info, err := infoFromMediaInfo(file); err == nil {
 			streams := buildStreams(streamDetailsFromProbe(info))
 			if len(streams) > 0 {
@@ -1000,7 +1001,7 @@ func (a *App) sourceMediaInfo(m store.Movie, strmPath string) nfoCacheEntry {
 			}
 		}
 	}
-	return nfoCacheEntry{streams: genericVideoStream(), stale: true}
+	return nfoCacheEntry{streams: genericVideoStream(), stale: true, sourceChanged: changed}
 }
 
 // genericVideoStream 未探测（或 NFO 没有可用流信息）时的回退轨。
@@ -1022,8 +1023,12 @@ const nfoCacheMaxEntries = 20000
 // tag 本身有 5 分钟进程内缓存，命中路径不会每次都 stat 媒体盘。
 func (a *App) nfoEntry(m store.Movie) nfoCacheEntry {
 	entry := a.cachedNFOEntry(m.NFOPath)
-	if entry.hasProbeSource() && !entry.matchesSTRM(m.SourcePath) {
-		return nfoCacheEntry{streams: genericVideoStream(), runtime: entry.runtime, stale: true}
+	if entry.hasProbeSource() {
+		url, hash, err := scanner.ReadSourceWithHash(m.SourcePath)
+		if err != nil || !entry.source.MatchesSource(url, hash) {
+			changed := err == nil && (entry.source.ProbeHash != "" || strings.TrimSpace(entry.source.ProbeURL) != "")
+			return nfoCacheEntry{streams: genericVideoStream(), runtime: entry.runtime, stale: true, sourceChanged: changed}
+		}
 	}
 	return entry
 }

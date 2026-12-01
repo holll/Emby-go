@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"emby-go/internal/store"
 
@@ -47,7 +48,7 @@ func (a *App) sessions(c *gin.Context) {
 	if !a.validQueryUser(c) {
 		return
 	}
-	active, err := a.db.ActivePlaybackSessions()
+	active, err := a.db.ActivePlaybackSessions(time.Now())
 	if err != nil {
 		itemDataUnavailable(c)
 		return

@@ -408,18 +408,25 @@ func (a *App) libraryCoverPath(l store.Library) string {
 	if b, ok := a.cachedBody(key); ok {
 		return string(b)
 	}
-	path := uploadedLibraryCover(l.Path)
-	if path == "" {
-		path = imageutil.FindPoster(l.Path)
-	}
-	if path == "" {
-		path = appliedLibraryCoverFile(applied)
-	}
-	if path == "" {
-		path, _ = a.db.RepresentativeArt(l.ID)
-	}
+	path, _ := a.resolveLibraryCover(l, applied)
 	a.cache.Set(key, []byte(path), 5*time.Minute)
 	return path
+}
+
+func (a *App) resolveLibraryCover(l store.Library, applied store.LibraryCover) (string, string) {
+	if path := uploadedLibraryCover(l.Path); path != "" {
+		return path, "upload"
+	}
+	if path := imageutil.FindPoster(l.Path); path != "" {
+		return path, "directory"
+	}
+	if path := appliedLibraryCoverFile(applied); path != "" {
+		return path, "collage"
+	}
+	if path, _ := a.db.RepresentativeArt(l.ID); path != "" {
+		return path, "representative"
+	}
+	return "", "none"
 }
 
 // uploadedLibraryCover 返回管理端上传的库封面路径，没有则空串。

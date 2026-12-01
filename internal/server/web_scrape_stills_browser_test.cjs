@@ -97,6 +97,26 @@ async function space(b) {
 async function sent(b) {
   return b.evaluate('__calls.filter(c => c.url === "/items/7/scrape").map(c => JSON.parse(c.body))');
 }
+test('刮削预览按弹窗内容宽度排版，窄屏长文本不遮挡确认按钮', { timeout: 30000 }, async t => {
+  if (!available(t)) return;
+  const b = await fixture(t, 1000);
+  for (const [viewport, modal, paired] of [[1000, 760, true], [1000, 620, false], [320, 296, false]]) {
+    await b.call('Emulation.setDeviceMetricsOverride', { width: viewport, height: 360, deviceScaleFactor: 1, mobile: viewport < 860 });
+    const layout = await b.evaluate(`(() => {
+      document.querySelector('.scrape-modal').style.width='${modal}px';
+      document.querySelector('.scrape-detail-head h3').textContent='LongTitle'.repeat(30);
+      const [list, detail]=[...document.querySelector('.scrape-cols').children].map(el=>el.getBoundingClientRect());
+      const body=document.querySelector('#scrape-body'), confirm=document.querySelector('#scrape-confirm');
+      confirm.scrollIntoView({block:'end',inline:'nearest'});
+      const r=confirm.getBoundingClientRect(), bounds=body.getBoundingClientRect();
+      return {paired:detail.left>list.left+10, fits:body.scrollWidth<=body.clientWidth+1,
+        reachable:r.left>=bounds.left&&r.right<=bounds.right+1&&r.top>=bounds.top&&r.bottom<=bounds.bottom+1};
+    })()`);
+    assert.deepEqual(layout, { paired, fits: true, reachable: true }, `${viewport}px viewport / ${modal}px modal`);
+  }
+  assert.deepEqual(await sent(b), []);
+});
+
 for (const width of [1440, 390]) {
   test(`ordered still selection, keyboard, 409 reread and partial success (${width}px Chromium)`, { timeout: 60000 }, async t => {
     if (!available(t)) return;

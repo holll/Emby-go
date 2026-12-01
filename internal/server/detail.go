@@ -23,14 +23,15 @@ import (
 
 // detailFile 一个媒体文件（主文件或分段）的展示信息。
 type detailFile struct {
-	Index     int     `json:"index"` // 1 = 主文件，2..n = 分段
-	Path      string  `json:"path"`
-	Name      string  `json:"name"`
-	Role      string  `json:"role"` // main / part
-	Size      int64   `json:"size"`
-	MediaInfo string  `json:"mediainfo_path,omitempty"`
-	Streams   []gin.H `json:"streams"`
-	Probed    bool    `json:"probed"`
+	Index         int     `json:"index"` // 1 = 主文件，2..n = 分段
+	Path          string  `json:"path"`
+	Name          string  `json:"name"`
+	Role          string  `json:"role"` // main / part
+	Size          int64   `json:"size"`
+	MediaInfo     string  `json:"mediainfo_path,omitempty"`
+	Streams       []gin.H `json:"streams"`
+	Probed        bool    `json:"probed"`
+	SourceChanged bool    `json:"source_changed,omitempty"`
 }
 
 // detailActor 演员及其头像可用性（前端据此决定显示头像还是首字母占位）。
@@ -77,7 +78,7 @@ func (a *App) adminItemDetail(c *gin.Context) {
 		entry := a.sourceMediaInfo(movie, path)
 		file := detailFile{
 			Index: i + 1, Path: path, Name: filepath.Base(path),
-			Role: "main", Streams: entry.streams, Probed: entry.probed, Size: entry.size,
+			Role: "main", Streams: entry.streams, Probed: entry.probed, Size: entry.size, SourceChanged: entry.sourceChanged,
 		}
 		if i != 0 {
 			file.Role, file.MediaInfo = "part", mediaInfoPath(path)
@@ -128,7 +129,7 @@ func (a *App) adminItemDetail(c *gin.Context) {
 	// canonical 是官方可复用格式，valid 为假时前端只展示、不回填搜索框。
 	canonicalID, validID := scraper.CanonicalProviderID(movie.ProviderID)
 
-	c.JSON(http.StatusOK, gin.H{
+	body := gin.H{
 		"movie":         movie,
 		"library_name":  libraryName,
 		"userdata":      userData,
@@ -144,7 +145,13 @@ func (a *App) adminItemDetail(c *gin.Context) {
 			"canonical": canonicalID,
 			"valid":     validID,
 		},
-	})
+	}
+	if c.Query("recovery") == "1" {
+		if digest, err := nfoDigest(editNFOPath(movie)); err == nil {
+			body["recovery"] = gin.H{"nfo_sha256": digest}
+		}
+	}
+	c.JSON(http.StatusOK, body)
 }
 
 // detailBackdrops 返回详情抽屉「剧照」条的数据：下标 + 文件 tag。

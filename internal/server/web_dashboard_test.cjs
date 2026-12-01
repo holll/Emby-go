@@ -31,7 +31,7 @@ function fixture(api, { hidden = false, requestFullscreen } = {}) {
   const nodes = new Map();
   const node = name => { if (!nodes.has(name)) nodes.set(name, makeNode()); return nodes.get(name); };
   const windows = [5, 15, 60].map(value => ({ ...makeNode(), dataset: { window: String(value) } }));
-  const root = { ...makeNode(), querySelector: selector => node(selector.match(/data-dash="([^"]+)"/)[1]), querySelectorAll: () => windows };
+  const root = { ...makeNode(), querySelector: selector => node(selector.match(/data-dash="([^"]+)"/)[1]), querySelectorAll: selector => selector === '[data-window]' ? windows : [] };
   if (requestFullscreen) root.requestFullscreen = requestFullscreen;
   const events = new Map();
   const doc = { hidden, body: { classList: classList() }, fullscreenElement: null,
