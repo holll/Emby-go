@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -165,9 +166,7 @@ func (s *Scheduler) Running() map[int64]time.Time {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	out := make(map[int64]time.Time, len(s.runningAt))
-	for id, started := range s.runningAt {
-		out[id] = started
-	}
+	maps.Copy(out, s.runningAt)
 	return out
 }
 

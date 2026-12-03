@@ -258,8 +258,6 @@ func TestScreenshotProtocolAndPositions(t *testing.T) {
 	}
 }
 
-//go:fix inline
-func ptr(v float64) *float64 { return new(v) }
 func TestRealFFmpegHTTP(t *testing.T) {
 	ff, e := exec.LookPath("ffmpeg")
 	if e != nil {

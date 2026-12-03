@@ -91,10 +91,10 @@ func TestWriterGateServesWaitersInFIFOOrder(t *testing.T) {
 	var order []int
 	var wg sync.WaitGroup
 	queued := make([]chan struct{}, waiters)
-	for i := 0; i < waiters; i++ {
+	for i := range waiters {
 		queued[i] = make(chan struct{})
 	}
-	for i := 0; i < waiters; i++ {
+	for i := range waiters {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -134,14 +134,12 @@ func TestWriterGateCancelledWaitersDoNotLeak(t *testing.T) {
 
 	s.writeMu.LockContext(context.Background())
 	var wg sync.WaitGroup
-	for i := 0; i < 64; i++ {
+	for range 64 {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer cancel()
 			_ = s.lockWriter(ctx)
-		}()
+		})
 	}
 	s.writeMu.Unlock()
 	wg.Wait()

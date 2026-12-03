@@ -26,7 +26,7 @@ func TestSpriteBIFUsesIndexedNFODirectoryAndRetainsGenerations(t *testing.T) {
 	}
 	opts := spriteTestOptions(t, dir, "2.5")
 	var generations []string
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		result, err := GenerateSprite(context.Background(), db, SpriteRequest{MovieID: movie.ID, Overwrite: i > 0, IntervalMs: 1000}, opts)
 		if err != nil || !result.Changed {
 			t.Fatalf("generation %d: %+v %v", i, result, err)

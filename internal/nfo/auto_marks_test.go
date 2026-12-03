@@ -126,7 +126,7 @@ func TestUpdateScrapedWithAutoMarksSharesPathLock(t *testing.T) {
 	path := writeTempNFO(t, "<movie><tag>custom</tag><actor><name>actor</name></actor></movie>")
 	// All writers change different fields, so a lost read-modify-write is observable.
 	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		for _, update := range []func() error{
 			func() error {
 				_, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true}, nil, []string{"mark"})
@@ -140,13 +140,11 @@ func TestUpdateScrapedWithAutoMarksSharesPathLock(t *testing.T) {
 				return err
 			},
 		} {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				if err := update(); err != nil {
 					t.Error(err)
 				}
-			}()
+			})
 		}
 	}
 	wg.Wait()

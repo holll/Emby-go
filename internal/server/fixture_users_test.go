@@ -123,7 +123,7 @@ func TestFixtureUserSetupMaintainsIsolationAndCredentials(t *testing.T) {
 	if _, valid, err := apps[1].db.ValidateAccessTokenUser("isolated-fixture-token", time.Now(), 0); err != nil || valid {
 		t.Fatalf("session leaked between fixture databases: valid=%v err=%v", valid, err)
 	}
-	if err := updateFixtureUser(t, apps[0], 2, store.AdminUserUpdate{Name: fixtureValue("changed-fixture-viewer")}); err != nil {
+	if err := updateFixtureUser(t, apps[0], 2, store.AdminUserUpdate{Name: new("changed-fixture-viewer")}); err != nil {
 		t.Fatal(err)
 	}
 	if viewer, err := apps[1].db.UserByID(2); err != nil || viewer.Name != "fixture-viewer" {

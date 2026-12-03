@@ -13,6 +13,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -23,6 +24,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"emby-go/internal/store"
 
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
@@ -140,10 +143,11 @@ func nativeUpgradeSnapshot(t *testing.T, path string) map[string]string {
 		"login_events":  "SELECT * FROM login_events ORDER BY id",
 		"authorization": "SELECT * FROM user_libraries ORDER BY user_id,library_id",
 		"userdata":      "SELECT * FROM userdata ORDER BY user_id,movie_id",
-		"sessions":      "SELECT * FROM playback_sessions ORDER BY user_id,session_key",
-		"events":        "SELECT * FROM playback_events ORDER BY id",
-		"settings":      "SELECT * FROM settings ORDER BY key",
-		"versions":      "SELECT * FROM kv ORDER BY key",
+		// Migration 25's new last_activity_at column is checked separately.
+		"sessions": "SELECT user_id,session_key,movie_id,device_id,started_at,last_event_seq,position_ticks,stopped,stopped_at FROM playback_sessions ORDER BY user_id,session_key",
+		"events":   "SELECT * FROM playback_events ORDER BY id",
+		"settings": "SELECT * FROM settings ORDER BY key",
+		"versions": "SELECT * FROM kv ORDER BY key",
 	}
 	result := make(map[string]string, len(queries))
 	for name, query := range queries {
@@ -355,9 +359,7 @@ func nativeBinaryUpgradeAndMatchingRestore(t *testing.T, previous, oldVersion, o
 	// Preserve the stopped old database and matching files directly in the fixture.
 	// This tests binary/schema rollback, not a removed archive command.
 	bundle := make(map[string][]byte, len(assets)+2)
-	for path, data := range assets {
-		bundle[path] = data
-	}
+	maps.Copy(bundle, assets)
 	for _, path := range []string{dbPath, configPath} {
 		bundle[path], err = os.ReadFile(path)
 		if err != nil {
@@ -376,12 +378,15 @@ func nativeBinaryUpgradeAndMatchingRestore(t *testing.T, previous, oldVersion, o
 	if err != nil {
 		t.Fatal(err)
 	}
-	var extras, marks string
-	if err := db.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&schema); err != nil || schema != 22 {
-		t.Fatalf("upgraded schema=%d error=%v", schema, err)
+	var extras, marks, activity string
+	if err := db.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&schema); err != nil || schema != store.LatestSchemaVersion {
+		t.Fatalf("upgraded schema=%d want=%d error=%v", schema, store.LatestSchemaVersion, err)
 	}
 	if err := db.QueryRow("SELECT extra_backdrops,auto_marks FROM movies WHERE id=1").Scan(&extras, &marks); err != nil || extras != "[]" || marks != "[]" {
 		t.Fatalf("migration must not claim old assets/tags: extras=%q marks=%q error=%v", extras, marks, err)
+	}
+	if err := db.QueryRow("SELECT last_activity_at FROM playback_sessions WHERE user_id=1 AND session_key='fixture-session'").Scan(&activity); err != nil || activity != "" {
+		t.Fatalf("migration must not add activity to a stopped session: activity=%q error=%v", activity, err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)

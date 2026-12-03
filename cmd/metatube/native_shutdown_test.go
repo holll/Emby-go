@@ -334,7 +334,7 @@ func TestNativeBinarySIGTERMActiveProbe(t *testing.T) {
 	for {
 		raw, err := os.ReadFile(marker)
 		if err == nil && len(strings.Fields(string(raw))) == 2 {
-			for _, field := range strings.Fields(string(raw)) {
+			for field := range strings.FieldsSeq(string(raw)) {
 				pid, err := strconv.Atoi(field)
 				if err != nil || pid <= 1 {
 					t.Fatalf("invalid fixture PID %q: %v", field, err)

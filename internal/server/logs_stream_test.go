@@ -29,11 +29,11 @@ func readLogStreamEvent(t *testing.T, reader *bufio.Reader) (string, []byte) {
 		if line == "" && event != "" {
 			return event, data
 		}
-		if strings.HasPrefix(line, "event: ") {
-			event = strings.TrimPrefix(line, "event: ")
+		if after, ok := strings.CutPrefix(line, "event: "); ok {
+			event = after
 		}
-		if strings.HasPrefix(line, "data: ") {
-			data = []byte(strings.TrimPrefix(line, "data: "))
+		if after, ok := strings.CutPrefix(line, "data: "); ok {
+			data = []byte(after)
 		}
 	}
 }

@@ -213,6 +213,3 @@ func TestImageCacheSettingsAsset(t *testing.T) {
 		t.Fatalf("index.html missing script: %d", w.Code)
 	}
 }
-
-//go:fix inline
-func boolPtr(v bool) *bool { return new(v) }

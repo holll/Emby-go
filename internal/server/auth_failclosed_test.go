@@ -56,7 +56,7 @@ func TestAuthDoesNotFallBackToLegacyAdministratorPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := updateFixtureUser(t, a, u.ID, store.AdminUserUpdate{Password: fixtureValue("new-password-456")}); err != nil {
+	if err := updateFixtureUser(t, a, u.ID, store.AdminUserUpdate{Password: new("new-password-456")}); err != nil {
 		t.Fatal(err)
 	}
 	login := func(pw string) int {

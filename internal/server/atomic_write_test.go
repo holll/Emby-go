@@ -29,9 +29,7 @@ func TestWriteFileAtomicReaderSeesOldOrNew(t *testing.T) {
 	renamed := make(chan struct{})
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		err := writeFileAtomic(dest, func(tmpPath string) error {
 			file, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_TRUNC, 0o644)
 			if err != nil {
@@ -63,7 +61,7 @@ func TestWriteFileAtomicReaderSeesOldOrNew(t *testing.T) {
 		if err != nil {
 			t.Errorf("writeFileAtomic: %v", err)
 		}
-	}()
+	})
 
 	<-halfWritten
 	// 写了一半：此时临时文件只有 5 字节，但目标文件必须完好。
@@ -154,9 +152,7 @@ func TestSaveMediaInfoConcurrentSameTarget(t *testing.T) {
 	var bad atomic.Int64
 
 	var readerWg sync.WaitGroup
-	readerWg.Add(1)
-	go func() {
-		defer readerWg.Done()
+	readerWg.Go(func() {
 		for !stop.Load() {
 			data, err := os.ReadFile(path)
 			if err != nil {
@@ -179,14 +175,14 @@ func TestSaveMediaInfoConcurrentSameTarget(t *testing.T) {
 				return
 			}
 		}
-	}()
+	})
 
 	var writerWg sync.WaitGroup
-	for i := 0; i < writers; i++ {
+	for i := range writers {
 		writerWg.Add(1)
 		go func(id int) {
 			defer writerWg.Done()
-			for r := 0; r < rounds; r++ {
+			for r := range rounds {
 				tag := fmt.Sprintf("w%d-r%d", id, r)
 				if err := saveMediaInfo(strm, "http://example.invalid/movie.mp4", "", probeFixtureJSON(tag)); err != nil {
 					t.Errorf("并发 saveMediaInfo: %v", err)

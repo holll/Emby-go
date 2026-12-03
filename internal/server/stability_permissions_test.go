@@ -151,9 +151,9 @@ func TestStabilityPermissionsSensitiveWriteMatrix(t *testing.T) {
 			case "logout":
 				err = a.db.DeleteAccessToken(token)
 			case "role-ABA":
-				err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: fixtureValue(false)})
+				err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: new(false)})
 				if err == nil {
-					err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: fixtureValue(true)})
+					err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: new(true)})
 				}
 			case "key-rotation":
 				authenticated, ok, e := a.db.AuthenticateUser(actor.Name, "password-1234")

@@ -34,16 +34,16 @@ var digitGlyphs = [10][7]string{
 func numberedPoster(n int, base color.RGBA) *image.RGBA {
 	const w, h, scale, gap = 300, 450, 20, 20
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			img.SetRGBA(x, y, base)
 		}
 	}
 
 	white := color.RGBA{0xFF, 0xFF, 0xFF, 0xFF}
 	// 顶部与底部细条：给裁剪位置一个可读的参照。
-	for y := 0; y < 12; y++ {
-		for x := 0; x < w; x++ {
+	for y := range 12 {
+		for x := range w {
 			img.SetRGBA(x, y, white)
 		}
 	}
@@ -63,8 +63,8 @@ func numberedPoster(n int, base color.RGBA) *image.RGBA {
 				if bit != '1' {
 					continue
 				}
-				for dy := 0; dy < scale; dy++ {
-					for dx := 0; dx < scale; dx++ {
+				for dy := range scale {
+					for dx := range scale {
 						img.SetRGBA(gx+col*scale+dx, y0+row*scale+dy, white)
 					}
 				}
@@ -96,7 +96,7 @@ func TestSamples(t *testing.T) {
 
 	// 10 张合成输入，按序号取色。
 	paths := make([]string, 10)
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		paths[i] = writePNG(t, srcDir, string(rune('a'+i))+".png", numberedPoster(i+1, palette[i]))
 	}
 

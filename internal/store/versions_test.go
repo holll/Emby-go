@@ -209,8 +209,13 @@ func TestVersionCommitFailureDoesNotPublish(t *testing.T) {
 	if err := tx.Commit(); err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
 		t.Fatalf("fixture commit should fail, got %v", err)
 	}
-	// Explicitly clean up the raw fixture; the wrapper below must do this itself.
-	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+	// modernc rolls back a failed Commit. Begin again on the same connection
+	// before returning it to the pool, so a leaked transaction fails the test.
+	tx, err = conn.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("connection still in a transaction after failed commit: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Close(); err != nil {

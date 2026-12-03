@@ -230,9 +230,7 @@ func TestVisibleMovieCountSnapshotPublishesPairAtomically(t *testing.T) {
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -244,7 +242,7 @@ func TestVisibleMovieCountSnapshotPublishesPairAtomically(t *testing.T) {
 					return
 				}
 			}
-		}()
+		})
 	}
 	for i := range 12 {
 		indexVisible(fmt.Sprintf("/vis/race-%d.strm", i), fmt.Sprintf("R%d", i))

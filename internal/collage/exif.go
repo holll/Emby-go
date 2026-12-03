@@ -202,7 +202,7 @@ func tiffOrientation(tiff []byte) int {
 	}
 	count := int(order.Uint16(tiff[ifd:]))
 	entries := ifd + 2
-	for i := 0; i < count; i++ {
+	for i := range count {
 		entry := entries + i*12
 		if entry+12 > len(tiff) {
 			return 0

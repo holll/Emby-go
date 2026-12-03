@@ -51,10 +51,10 @@ func TestUsersPasswordRejectsRenamedReplacementIdentity(t *testing.T) {
 	body := &passwordIdentityReader{
 		Reader: strings.NewReader(`{"current_password":"` + originalPassword + `","new_password":"` + changedPassword + `"}`),
 		beforeRead: func() {
-			if err := updateFixtureUser(t, a, original.ID, store.AdminUserUpdate{Name: fixtureValue("password-renamed-original")}); err != nil {
+			if err := updateFixtureUser(t, a, original.ID, store.AdminUserUpdate{Name: new("password-renamed-original")}); err != nil {
 				t.Fatal(err)
 			}
-			if err := updateFixtureUser(t, a, replacement.ID, store.AdminUserUpdate{Name: fixtureValue(originalName)}); err != nil {
+			if err := updateFixtureUser(t, a, replacement.ID, store.AdminUserUpdate{Name: new(originalName)}); err != nil {
 				t.Fatal(err)
 			}
 			renamed = true

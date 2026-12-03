@@ -122,7 +122,7 @@ func TestResolveAPIKeyStableIDConcurrentBackfillConverges(t *testing.T) {
 	results := make([]string, workers)
 	errs := make([]error, workers)
 	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -131,7 +131,7 @@ func TestResolveAPIKeyStableIDConcurrentBackfillConverges(t *testing.T) {
 	}
 	wg.Wait()
 
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		if errs[i] != nil {
 			t.Fatalf("worker %d: %v", i, errs[i])
 		}

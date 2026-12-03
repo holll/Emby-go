@@ -267,12 +267,10 @@ func TestDiskBeginTrimConcurrentOnlyOneWinner(t *testing.T) {
 	const goroutines = 16
 	var wg sync.WaitGroup
 	start := make(chan struct{})
-	for i := 0; i < goroutines; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range goroutines {
+		wg.Go(func() {
 			<-start
-			for round := 0; round < 20; round++ {
+			for range 20 {
 				release, ok := disk.BeginTrim()
 				if !ok {
 					continue
@@ -285,7 +283,7 @@ func TestDiskBeginTrimConcurrentOnlyOneWinner(t *testing.T) {
 				holders.Add(-1)
 				release()
 			}
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()

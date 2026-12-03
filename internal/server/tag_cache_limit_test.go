@@ -26,7 +26,7 @@ func TestTagCacheIsBounded(t *testing.T) {
 
 	// 灌到上限之上：8000 条"已过期"的陈旧路径 + 上面那张真实海报。
 	old := time.Now().Add(-time.Hour)
-	for i := 0; i < tagCacheLimit+tagCacheSlack+2000; i++ {
+	for i := range tagCacheLimit + tagCacheSlack + 2000 {
 		a.tags[filepath.Join(dir, "gone", "p"+string(rune('a'+i%26))+itoa(i)+".jpg")] = tagEntry{tag: "x", ts: old}
 	}
 	// 上限是在"插入新条目"时兜底的（命中路径不扫描整表 —— 否则每次命中都要
@@ -82,7 +82,7 @@ func TestTagPruneIsAmortized(t *testing.T) {
 	a.tags = make(map[string]tagEntry)
 
 	stale := time.Now().Add(-time.Hour)
-	for i := 0; i < tagCacheLimit+tagCacheSlack-1; i++ {
+	for i := range tagCacheLimit + tagCacheSlack - 1 {
 		a.tags[filepath.Join(dir, "old", "p"+itoa(i)+".jpg")] = tagEntry{tag: "x", ts: stale}
 	}
 	before := len(a.tags)

@@ -551,7 +551,7 @@ func (s *Store) SetKV(key, value string) error {
 var movieUpsertSQL = func() string {
 	const columns = "library_id,source_path,file_size,file_mtime,source_protocol,source_container,number,status,nfo_path,output_dir,title,original_title,plot,year,premiered,rating,director,series,maker,label,collection,official_rating,sortname,taglines,provider_id,genres,tags,studios,poster_path,backdrop_path,landscape_path,runtime_seconds,additional_parts,extra_backdrops,created_at,updated_at"
 	var assignments, current, incoming []string
-	for _, col := range strings.Split(columns, ",") {
+	for col := range strings.SplitSeq(columns, ",") {
 		switch col {
 		case "created_at", "source_path", "updated_at":
 			continue

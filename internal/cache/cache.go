@@ -43,10 +43,7 @@ const (
 
 // shardCountFor 返回按容量收缩后的分片数：max/slotsPerShard，夹在 [1, maxShards]。
 func shardCountFor(max int) int {
-	n := max / slotsPerShard
-	if n > maxShards {
-		n = maxShards
-	}
+	n := min(max/slotsPerShard, maxShards)
 	if n < 1 {
 		n = 1
 	}

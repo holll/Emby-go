@@ -84,10 +84,8 @@ func TestOutboundDialDNSBoundary(t *testing.T) {
 				return
 			}
 			response := dnsmessage.Message{
-				Header: dnsmessage.Header{
-					ID: query.ID, Response: true, Authoritative: true,
-					RecursionDesired: query.RecursionDesired, RecursionAvailable: true,
-				},
+				ID: query.ID, Response: true, Authoritative: true,
+				RecursionDesired: query.RecursionDesired, RecursionAvailable: true,
 				Questions: query.Questions,
 			}
 			for _, question := range query.Questions {

@@ -111,7 +111,7 @@ func TestObjectScopeAuthorizationAndCache(t *testing.T) {
 		}
 		assertDenied(publicID, public, "ZVisible")
 	}
-	if err := updateFixtureUser(t, a, uid, store.AdminUserUpdate{LibraryIDs: fixtureValue([]int64{public.ID})}); err != nil {
+	if err := updateFixtureUser(t, a, uid, store.AdminUserUpdate{LibraryIDs: new([]int64{public.ID})}); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -133,7 +133,7 @@ func TestObjectScopeAuthorizationAndCache(t *testing.T) {
 	}
 	// Revoke after successful requests have warmed response and metadata caches.
 	version := a.db.Version("g:version")
-	if err := updateFixtureUser(t, a, uid, store.AdminUserUpdate{LibraryIDs: fixtureValue([]int64(nil))}); err != nil {
+	if err := updateFixtureUser(t, a, uid, store.AdminUserUpdate{LibraryIDs: new([]int64(nil))}); err != nil {
 		t.Fatal(err)
 	}
 	if a.db.Version("g:version") != version {
@@ -144,7 +144,7 @@ func TestObjectScopeAuthorizationAndCache(t *testing.T) {
 		assertEmpty(p, token)
 	}
 	assertDenied(publicID, public, "ZVisible")
-	if err := updateFixtureUser(t, a, uid, store.AdminUserUpdate{LibraryIDs: fixtureValue([]int64{private.ID})}); err != nil {
+	if err := updateFixtureUser(t, a, uid, store.AdminUserUpdate{LibraryIDs: new([]int64{private.ID})}); err != nil {
 		t.Fatal(err)
 	}
 	s, b := embyDo(t, ts, "GET", "/Genres?Limit=1", token, "")

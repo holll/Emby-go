@@ -105,7 +105,7 @@ func matchingChineseSubtitles(sourcePath string) ([]string, error) {
 			continue
 		}
 		// 主名之后、扩展名之前按「.」切段：movie.zh-CN.srt → ["zh-cn"]。
-		for _, token := range strings.Split(strings.TrimSuffix(strings.TrimPrefix(name, prefix), filepath.Ext(name)), ".") {
+		for token := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(name, prefix), filepath.Ext(name)), ".") {
 			if chineseSubtitleTokens[token] {
 				matches = append(matches, entry.Name())
 				break

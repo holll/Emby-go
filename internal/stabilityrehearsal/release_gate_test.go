@@ -63,7 +63,7 @@ func TestReleaseRequiresSameCommitCI(t *testing.T) {
 	for _, command := range []string{"test -z \"$(gofmt -l .)\"", "go build ./...", "go vet ./...", "go test -count=1 ./... 2>&1 | tee /tmp/test.log"} {
 		found := false
 		for _, s := range core.Steps {
-			for _, line := range strings.Split(s.Run, "\n") {
+			for line := range strings.SplitSeq(s.Run, "\n") {
 				if strings.TrimSpace(line) == command && s.If == "" {
 					found = true
 				}

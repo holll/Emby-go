@@ -162,7 +162,7 @@ func TestSpriteResolvesLinkOnceForEveryFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls []string
-	for _, block := range strings.Split(string(data), "--\n") {
+	for block := range strings.SplitSeq(string(data), "--\n") {
 		if block = strings.TrimSpace(block); block != "" {
 			calls = append(calls, block)
 		}

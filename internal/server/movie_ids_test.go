@@ -26,7 +26,7 @@ func TestMovieIdsAndExcludeItemTypesCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	viewer := seedFixtureUser(t, a, "ids-viewer", "password-1234", false)
-	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: fixtureValue([]int64{first.ID})}); err != nil {
+	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: new([]int64{first.ID})}); err != nil {
 		t.Fatal(err)
 	}
 	const viewerToken = "movie-ids-viewer"
@@ -108,7 +108,7 @@ func TestMovieIdsAndExcludeItemTypesCompatibility(t *testing.T) {
 	if status != http.StatusNotFound {
 		t.Fatalf("cross user => %d %s", status, raw)
 	}
-	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: fixtureValue([]int64{})}); err != nil {
+	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: new([]int64{})}); err != nil {
 		t.Fatal(err)
 	}
 	_, names, total := get("/Items?IncludeItemTypes=Movie", viewerToken)

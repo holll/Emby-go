@@ -84,8 +84,8 @@ func logWebhookTargetFailures(event webhook.Event, result webhook.Result) {
 }
 
 func webhookFailureReason(code string) string {
-	if strings.HasPrefix(code, "status_") {
-		if status, err := strconv.Atoi(strings.TrimPrefix(code, "status_")); err == nil && status >= 100 && status <= 599 {
+	if after, ok := strings.CutPrefix(code, "status_"); ok {
+		if status, err := strconv.Atoi(after); err == nil && status >= 100 && status <= 599 {
 			return fmt.Sprintf("接收端返回 HTTP %d，请检查接收端日志和配置", status)
 		}
 	}

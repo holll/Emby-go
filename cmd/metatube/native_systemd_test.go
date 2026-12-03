@@ -43,7 +43,7 @@ func assertNativeSystemdProcess(t *testing.T, pid int, paths map[string]string) 
 	// at the fixture root itself. Generated fixture paths contain no escapes.
 	for path, mode := range paths {
 		longest, options := "", ""
-		for _, line := range strings.Split(string(mounts), "\n") {
+		for line := range strings.SplitSeq(string(mounts), "\n") {
 			fields := strings.Fields(line)
 			if len(fields) < 6 {
 				continue
@@ -144,7 +144,7 @@ func nativeSystemdServiceProperties(unitTemplate []byte) ([]string, error) {
 	var properties []string
 	seen := make(map[string]bool)
 	section := ""
-	for _, line := range strings.Split(string(unitTemplate), "\n") {
+	for line := range strings.SplitSeq(string(unitTemplate), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
@@ -467,7 +467,7 @@ func TestNativeSystemdSandbox(t *testing.T) {
 		}
 		if iteration == 3 {
 			servicePATH := ""
-			for _, entry := range strings.Split(string(environment), "\x00") {
+			for entry := range strings.SplitSeq(string(environment), "\x00") {
 				if value, ok := strings.CutPrefix(entry, "PATH="); ok {
 					servicePATH = value
 				}

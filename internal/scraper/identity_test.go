@@ -118,8 +118,8 @@ func TestMalformedStoredIdentityUsesSearch(t *testing.T) {
 
 func TestPreviewManualOverridesStoredIdentity(t *testing.T) {
 	for _, opts := range []ManualSearch{
-		{Query: manualString("NEW-002")},
-		{MetaTubeID: manualString("FANZA:chosen")},
+		{Query: new("NEW-002")},
+		{MetaTubeID: new("FANZA:chosen")},
 	} {
 		calls := 0
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

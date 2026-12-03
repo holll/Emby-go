@@ -105,7 +105,7 @@ END`)
 			return nil, err
 		}
 		block := make([]byte, 4096)
-		for i := 0; i < 4096; i++ { // At most 16 MiB, only on the 8 MiB mount.
+		for range 4096 { // At most 16 MiB, only on the 8 MiB mount.
 			if _, err = f.Write(block); err != nil {
 				break
 			}

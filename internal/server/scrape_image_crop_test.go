@@ -161,8 +161,8 @@ func TestScrapeConfirmForwardsPosition(t *testing.T) {
 	var mu sync.Mutex
 	imageQueries := map[string]string{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/v1/images/") {
-			kind := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/images/"), "/")[0]
+		if after, ok := strings.CutPrefix(r.URL.Path, "/v1/images/"); ok {
+			kind, _, _ := strings.Cut(after, "/")
 			mu.Lock()
 			imageQueries[kind] = r.URL.RawQuery
 			mu.Unlock()

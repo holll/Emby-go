@@ -66,7 +66,7 @@ func TestScrapeImageSaturatedGate(t *testing.T) {
 		t.Fatalf("priming cache: fetched=%d held=%d", fetched.Load(), len(app.scrapeSem))
 	}
 	done := make(chan error, 4)
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		go func() {
 			resp, err := client.Get(imageURL + fmt.Sprintf("held-%d", i))
 			if err == nil {
@@ -80,7 +80,7 @@ func TestScrapeImageSaturatedGate(t *testing.T) {
 			done <- err
 		}()
 	}
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		select {
 		case <-entered:
 		case <-time.After(2 * time.Second):
@@ -109,7 +109,7 @@ func TestScrapeImageSaturatedGate(t *testing.T) {
 
 	// Release one fixture request at a time without sleeps, then verify that
 	// successful downloads returned every slot and a fresh HTTP GET can enter.
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		release <- struct{}{}
 		if err := <-done; err != nil {
 			t.Fatal(err)

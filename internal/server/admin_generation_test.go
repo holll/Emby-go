@@ -54,7 +54,7 @@ func TestAdminRequestGenerationBarrier(t *testing.T) {
 					var err error
 					switch mode {
 					case "password":
-						err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{Password: fixtureValue("changed-password-1234")})
+						err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{Password: new("changed-password-1234")})
 					case "self-password-revoke":
 						// The current self-service password API revokes this user's
 						// sessions even when the replacement password is unchanged.
@@ -64,9 +64,9 @@ func TestAdminRequestGenerationBarrier(t *testing.T) {
 					case "logout":
 						err = a.db.DeleteAccessToken("generation-session")
 					case "role-ABA":
-						err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: fixtureValue(false)})
+						err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: new(false)})
 						if err == nil {
-							err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: fixtureValue(true)})
+							err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: new(true)})
 						}
 					case "admin-role-ABA":
 						no, yes := false, true

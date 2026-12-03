@@ -82,8 +82,8 @@ func cornerImage() *image.RGBA {
 			}
 		}
 	}
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			img.SetRGBA(x, y, color.RGBA{60, 60, 60, 255})
 		}
 	}

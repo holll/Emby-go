@@ -34,10 +34,10 @@ func resizeLanczos3(src image.Image, w, h int) *image.RGBA {
 	// 第一趟：水平，得到 w×sh 的浮点（预乘、0..255 标度）中间结果。
 	hbuf := make([]float32, w*sh*4)
 	cols := lanczosTaps(w, sw)
-	for y := 0; y < sh; y++ {
+	for y := range sh {
 		row := flat.Pix[y*flat.Stride:]
 		out := hbuf[y*w*4:]
-		for x := 0; x < w; x++ {
+		for x := range w {
 			t := &cols[x]
 			var r, g, b, a float32
 			for k, weight := range t.weights {
@@ -57,10 +57,10 @@ func resizeLanczos3(src image.Image, w, h int) *image.RGBA {
 	// 第二趟：垂直，同时把预乘浮点落成 8 位预乘 RGBA。
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	rows := lanczosTaps(h, sh)
-	for y := 0; y < h; y++ {
+	for y := range h {
 		t := &rows[y]
 		out := dst.Pix[y*dst.Stride:]
-		for x := 0; x < w; x++ {
+		for x := range w {
 			var r, g, b, a float32
 			for k, weight := range t.weights {
 				fw := float32(weight)
@@ -112,7 +112,7 @@ func lanczosTaps(dstSize, srcSize int) []taps {
 	support := lanczosA * filterScale
 
 	out := make([]taps, dstSize)
-	for i := 0; i < dstSize; i++ {
+	for i := range dstSize {
 		center := (float64(i)+0.5)*scale - 0.5 // 目标像素中心在源坐标上的位置
 		lo := int(math.Ceil(center - support))
 		hi := int(math.Floor(center + support))

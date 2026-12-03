@@ -245,7 +245,7 @@ const (
 func benchMixedBigHitSmallGets(b *testing.B, c benchStore) {
 	src := make([]byte, benchSmallBytes)
 	keys := make([]string, benchSmallKeys)
-	for i := 0; i < benchSmallKeys; i++ {
+	for i := range benchSmallKeys {
 		keys[i] = "small:" + strconv.Itoa(i)
 		c.Set(keys[i], src, time.Hour)
 	}
@@ -253,9 +253,7 @@ func benchMixedBigHitSmallGets(b *testing.B, c benchStore) {
 
 	stop := make(chan struct{})
 	var bg sync.WaitGroup
-	bg.Add(1)
-	go func() {
-		defer bg.Done()
+	bg.Go(func() {
 		for {
 			select {
 			case <-stop:
@@ -266,7 +264,7 @@ func benchMixedBigHitSmallGets(b *testing.B, c benchStore) {
 				benchSink = len(v)
 			}
 		}
-	}()
+	})
 
 	b.SetBytes(benchSmallBytes)
 	b.ReportAllocs()

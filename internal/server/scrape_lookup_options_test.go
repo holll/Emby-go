@@ -31,7 +31,7 @@ func TestScrapeLookupOptionsCarryUpdate(t *testing.T) {
 	// 确认写入会顺带下载图片，这里只关心 MetaTube 详情请求。
 	nextLookup := func() *http.Request {
 		t.Helper()
-		for i := 0; i < 8; i++ {
+		for range 8 {
 			r := <-requests
 			if strings.HasPrefix(r.URL.Path, "/v1/movies/") {
 				return r

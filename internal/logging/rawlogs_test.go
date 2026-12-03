@@ -92,7 +92,7 @@ func TestRawLogsBoundedUnicodeCatchup(t *testing.T) {
 	os.WriteFile(path, []byte(text), 0o600)
 	var restored strings.Builder
 	cursor := initial.Cursor
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		page, err := readRawLogsAt(dir, "app", cursor)
 		if err != nil {
 			t.Fatal(err)

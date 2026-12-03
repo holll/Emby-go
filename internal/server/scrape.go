@@ -891,11 +891,12 @@ func validPosition(position *float64) bool {
 // provider/id 来自查询参数，属于不可信输入，任何字符都可能出现；直接拼 ':' 会让
 // (provider="a:b", id="c") 与 (provider="a", id="b:c") 撞成一条，互相冒充缓存条目。
 func joinCacheKey(prefix string, parts ...string) string {
-	key := prefix
+	var key strings.Builder
+	key.WriteString(prefix)
 	for _, part := range parts {
-		key += ":" + strconv.Itoa(len(part)) + ":" + part
+		key.WriteString(":" + strconv.Itoa(len(part)) + ":" + part)
 	}
-	return key
+	return key.String()
 }
 
 func cropKey(ratio, position *float64) string {

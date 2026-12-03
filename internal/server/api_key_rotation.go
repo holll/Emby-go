@@ -18,16 +18,16 @@ import (
 func parseAPIKeyIfMatch(value string) (stable string, version int64, err error) {
 	value = strings.TrimSpace(value)
 	value = strings.Trim(value, `"`)
-	if value == "" || !strings.HasPrefix(value, "ak-") {
+	rest, ok := strings.CutPrefix(value, "ak-")
+	if !ok {
 		return "", 0, store.ErrAPIKeyPrecondition
 	}
-	rest := strings.TrimPrefix(value, "ak-")
-	idx := strings.LastIndex(rest, "-")
-	if idx <= 0 || idx == len(rest)-1 {
+	id, rawVersion, ok := strings.CutLast(rest, "-")
+	if !ok {
 		return "", 0, store.ErrAPIKeyPrecondition
 	}
-	stable = strings.TrimSpace(rest[:idx])
-	n, parseErr := strconv.ParseInt(rest[idx+1:], 10, 64)
+	stable = strings.TrimSpace(id)
+	n, parseErr := strconv.ParseInt(rawVersion, 10, 64)
 	if parseErr != nil || n <= 0 || stable == "" {
 		return "", 0, store.ErrAPIKeyPrecondition
 	}

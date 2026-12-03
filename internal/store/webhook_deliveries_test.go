@@ -42,7 +42,7 @@ func TestWebhookDeliveriesRecordPruneClear(t *testing.T) {
 	}
 
 	batch := make([]WebhookDelivery, 0, WebhookDeliveryRetentionRows+50)
-	for i := 0; i < WebhookDeliveryRetentionRows+50; i++ {
+	for i := range WebhookDeliveryRetentionRows + 50 {
 		batch = append(batch, WebhookDelivery{Event: "playback.progress", ItemID: fmt.Sprintf("%d", i), TargetID: "wh_1", Status: "sent", CreatedAt: now})
 	}
 	if err := s.RecordWebhookDeliveries(batch); err != nil {

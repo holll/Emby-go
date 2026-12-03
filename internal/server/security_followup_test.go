@@ -48,7 +48,7 @@ func TestAdminUserMutationRejectsInFlightRevocation(t *testing.T) {
 					if deleted {
 						err = a.db.AdminDeleteUser(1, actor.ID, fixtureAdminProof(t, a, 1))
 					} else {
-						err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: fixtureValue(false)})
+						err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: new(false)})
 					}
 					if err != nil {
 						t.Fatal(err)
@@ -91,7 +91,7 @@ func TestAdminDeleteUserRejectsStaleContext(t *testing.T) {
 		if deleted {
 			err = a.db.AdminDeleteUser(1, actor.ID, fixtureAdminProof(t, a, 1))
 		} else {
-			err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: fixtureValue(false)})
+			err = updateFixtureUser(t, a, actor.ID, store.AdminUserUpdate{IsAdmin: new(false)})
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -148,7 +148,7 @@ func TestSimilarUsesOneGrantSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	grant := func(ids ...int64) {
-		if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: fixtureValue(ids)}); err != nil {
+		if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: new(ids)}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -39,11 +39,11 @@ func TestProviderIDSuffixSemantics(t *testing.T) {
 	}{
 		{raw: "FANZA:abc00123", want: "FANZA:abc00123", lazy: true},
 		{raw: "FANZA:abc00123:0", want: "FANZA:abc00123:0", lazy: true},
-		{raw: "FANZA:abc00123:0.50:true", want: "FANZA:abc00123:0.50:true", update: boolPtr(true), lazy: false},
-		{raw: "FANZA:abc00123::t", want: "FANZA:abc00123::t", update: boolPtr(true), lazy: false},
-		{raw: "FANZA:abc00123:1.5:false", want: "FANZA:abc00123:1.5:false", update: boolPtr(false), lazy: true},
+		{raw: "FANZA:abc00123:0.50:true", want: "FANZA:abc00123:0.50:true", update: new(true), lazy: false},
+		{raw: "FANZA:abc00123::t", want: "FANZA:abc00123::t", update: new(true), lazy: false},
+		{raw: "FANZA:abc00123:1.5:false", want: "FANZA:abc00123:1.5:false", update: new(false), lazy: true},
 		// 编码 ID 只解码一次再按官方规则编码，后缀不参与解码。
-		{raw: "FANZA:abc%2B00123:0:1", want: "FANZA:abc%2B00123:0:1", update: boolPtr(true), lazy: false},
+		{raw: "FANZA:abc%2B00123:0:1", want: "FANZA:abc%2B00123:0:1", update: new(true), lazy: false},
 	}
 	for _, tc := range cases {
 		pid, ok := ParseProviderIDValue(tc.raw)
@@ -74,5 +74,3 @@ func TestProviderIDSuffixSemantics(t *testing.T) {
 		t.Fatalf("omitted suffix must stay nil: %+v", plain)
 	}
 }
-
-func boolPtr(v bool) *bool { return &v }

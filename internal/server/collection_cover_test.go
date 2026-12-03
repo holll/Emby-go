@@ -461,11 +461,9 @@ func TestCollectionCoverConcurrentPreview(t *testing.T) {
 	results := make([][]byte, workers)
 	statuses := make([]int, workers)
 	for i := range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			statuses[i], results[i] = doJSON(t, ts, "GET", "/api/admin/collection-cover/preview?collection="+urlQuery("系列A"), token, "")
-		}()
+		})
 	}
 	wg.Wait()
 	for i, status := range statuses {
@@ -501,12 +499,10 @@ func TestCoverVariantFollowersDoNotRender(t *testing.T) {
 	paths := make([]string, workers)
 	errs := make([]error, workers)
 	for i := range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			started.Done()
 			paths[i], errs[i] = app.coverVariant(context.Background(), dir, key, nil, collage.Layout{Width: 640, Height: 360}, 90, true)
-		}()
+		})
 	}
 	// 等所有 goroutine 就绪再给一点时间登记成 follower，然后由 leader 发布结果。
 	started.Wait()

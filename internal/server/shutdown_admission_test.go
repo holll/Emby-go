@@ -63,10 +63,8 @@ func TestBeginWorkerConcurrentWithWait(t *testing.T) {
 	var wg sync.WaitGroup
 	var accepted, rejected atomic.Int64
 	start := make(chan struct{})
-	for i := 0; i < writers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range writers {
+		wg.Go(func() {
 			<-start
 			for {
 				release, err := app.beginWorker()
@@ -78,7 +76,7 @@ func TestBeginWorkerConcurrentWithWait(t *testing.T) {
 				accepted.Add(1)
 				release()
 			}
-		}()
+		})
 	}
 
 	close(start)

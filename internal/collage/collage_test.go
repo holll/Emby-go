@@ -45,14 +45,14 @@ var palette = []color.RGBA{
 // 横带让它即使被左右裁剪也一定保留可辨认的内容。
 func poster(w, h int, base color.RGBA) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			img.SetRGBA(x, y, base)
 		}
 	}
 	band := color.RGBA{0xFF, 0xFF, 0xFF, 0xFF}
 	for y := h / 3; y < 2*h/3; y++ {
-		for x := 0; x < w; x++ {
+		for x := range w {
 			img.SetRGBA(x, y, band)
 		}
 	}
@@ -82,7 +82,7 @@ func posters(t *testing.T, n int) []string {
 	t.Helper()
 	dir := t.TempDir()
 	paths := make([]string, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		paths[i] = writePNG(t, dir, string(rune('a'+i))+".png", poster(300, 450, palette[i%len(palette)]))
 	}
 	return paths
@@ -222,7 +222,7 @@ func TestManyImages(t *testing.T) {
 				t.Fatalf("%d 张: 尺寸 %v", n, img.Bounds())
 			}
 			g := Layout{}.Geometry()
-			for i := 0; i < 4; i++ {
+			for i := range 4 {
 				x, y := columnCenter(g, i)
 				if c := rgbaAt(img, x, y); !isBright(c) {
 					t.Fatalf("%d 张: 第 %d 列是黑的 %+v", n, i, c)
@@ -267,7 +267,7 @@ func TestAspectRatios(t *testing.T) {
 			g := Layout{}.Geometry()
 
 			// 四列都应有内容：极端比例下只会占 iWidth 宽，这是源码行为。
-			for i := 0; i < 4; i++ {
+			for i := range 4 {
 				if c.width < g.Slice {
 					// 降级分支：只有 [X[i], X[i]+iWidth) 有像素，且没有倒影。
 					if px := rgbaAt(img, g.X[i], g.BodyY+1); !isBright(px) {
@@ -323,7 +323,7 @@ func TestMissingAndCorrupt(t *testing.T) {
 		t.Fatalf("混合输入: %v", err)
 	}
 	g := Layout{}.Geometry()
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		x, y := columnCenter(g, i)
 		if c := rgbaAt(img, x, y); !isBright(c) {
 			t.Fatalf("列 %d 未被好图补齐: %+v", i, c)

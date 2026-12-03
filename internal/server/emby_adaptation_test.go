@@ -42,7 +42,7 @@ func TestLatestGroupedBoxsetsCompatibility(t *testing.T) {
 		}
 	}
 	viewer := seedFixtureUser(t, a, "grouped-viewer", "password-1234", false)
-	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: fixtureValue([]int64{libs[0].ID})}); err != nil {
+	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: new([]int64{libs[0].ID})}); err != nil {
 		t.Fatal(err)
 	}
 	const viewerToken = "grouped-viewer-token"

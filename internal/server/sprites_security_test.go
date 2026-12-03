@@ -46,7 +46,7 @@ func TestSpritesLibraryRevocationAndQueryBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = updateFixtureUser(t, f.a, u.ID, store.AdminUserUpdate{LibraryIDs: fixtureValue([]int64{f.lib})}); err != nil {
+	if err = updateFixtureUser(t, f.a, u.ID, store.AdminUserUpdate{LibraryIDs: new([]int64{f.lib})}); err != nil {
 		t.Fatal(err)
 	}
 	const token = "sprite-granted"
@@ -62,7 +62,7 @@ func TestSpritesLibraryRevocationAndQueryBoundaries(t *testing.T) {
 			t.Fatalf("allowed %s: %d %s", path, w.Code, w.Body.String())
 		}
 	}
-	if err = updateFixtureUser(t, f.a, u.ID, store.AdminUserUpdate{LibraryIDs: fixtureValue([]int64(nil))}); err != nil {
+	if err = updateFixtureUser(t, f.a, u.ID, store.AdminUserUpdate{LibraryIDs: new([]int64(nil))}); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range paths {

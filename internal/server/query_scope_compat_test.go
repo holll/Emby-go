@@ -42,7 +42,7 @@ func TestQueryUserAndParentScopeCompatibility(t *testing.T) {
 		}
 	}
 	viewer := seedFixtureUser(t, a, "scoped-viewer", "password-1234", false)
-	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: fixtureValue([]int64{first.ID})}); err != nil {
+	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: new([]int64{first.ID})}); err != nil {
 		t.Fatal(err)
 	}
 	const token = "query-scope-viewer"

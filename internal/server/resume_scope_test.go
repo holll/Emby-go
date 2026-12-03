@@ -26,7 +26,7 @@ func TestResumeParentScopeCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	viewer := seedFixtureUser(t, a, "resume-viewer", "password-1234", false)
-	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: fixtureValue([]int64{public.ID})}); err != nil {
+	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: new([]int64{public.ID})}); err != nil {
 		t.Fatal(err)
 	}
 	const token = "resume-scope-viewer"
@@ -123,7 +123,7 @@ func TestResumeParentScopeCompatibility(t *testing.T) {
 			t.Fatalf("cross-user: %d", status)
 		}
 	}
-	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: fixtureValue([]int64{})}); err != nil {
+	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: new([]int64{})}); err != nil {
 		t.Fatal(err)
 	}
 	status, raw := embyDo(t, ts, http.MethodGet, fmt.Sprintf("/Users/%d/Items/Resume?ParentId=%s", viewer.ID, url.QueryEscape(boxsetID("Pair"))), token, "")

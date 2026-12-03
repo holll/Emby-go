@@ -150,7 +150,7 @@ func monitorFixtureEvents() []struct {
 		elapsed time.Duration
 		status  int
 	}
-	for minute := int64(0); minute < 3; minute++ {
+	for minute := range int64(3) {
 		for i, latency := range latencies {
 			events = append(events, struct {
 				minute  int64

@@ -83,10 +83,8 @@ func TestViewConcurrentWithSet(t *testing.T) {
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 4 {
+		wg.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -100,9 +98,9 @@ func TestViewConcurrentWithSet(t *testing.T) {
 					}
 				}
 			}
-		}()
+		})
 	}
-	for i := 0; i < 2000; i++ {
+	for i := range 2000 {
 		c.SetBytes("k", payloads[i%len(payloads)], time.Hour)
 	}
 	close(stop)

@@ -10,8 +10,8 @@ import (
 // solid 生成一张纯色图。
 func solid(w, h int, c color.RGBA) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	for y := range h {
+		for x := range w {
 			img.SetRGBA(x, y, c)
 		}
 	}
@@ -73,8 +73,8 @@ func TestResizeIdentity(t *testing.T) {
 	if out == nil {
 		t.Fatal("返回 nil")
 	}
-	for y := 0; y < 96; y++ {
-		for x := 0; x < 64; x++ {
+	for y := range 96 {
+		for x := range 64 {
 			want := rgbaAt(src, x, y)
 			got := rgbaAt(out, x, y)
 			if absInt(int(got.R)-int(want.R)) > 1 ||
@@ -90,8 +90,8 @@ func TestResizeIdentity(t *testing.T) {
 func TestResizeDownscalePreservesMean(t *testing.T) {
 	// 1px 黑白相间的棋盘：抽样会保留极端值，抗混叠会收敛到灰。
 	src := image.NewRGBA(image.Rect(0, 0, 120, 120))
-	for y := 0; y < 120; y++ {
-		for x := 0; x < 120; x++ {
+	for y := range 120 {
+		for x := range 120 {
 			if (x+y)%2 == 0 {
 				src.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
 			} else {
@@ -135,8 +135,8 @@ func TestResizeAcceptsOtherImageTypes(t *testing.T) {
 	assertUniform(t, out, color.RGBA{128, 128, 128, 255}, 2)
 
 	nrgba := image.NewNRGBA(image.Rect(0, 0, 33, 21))
-	for y := 0; y < 21; y++ {
-		for x := 0; x < 33; x++ {
+	for y := range 21 {
+		for x := range 33 {
 			nrgba.SetNRGBA(x, y, color.NRGBA{40, 60, 80, 255})
 		}
 	}
@@ -150,8 +150,8 @@ func TestResizeAcceptsOtherImageTypes(t *testing.T) {
 // 带偏移的源图（SubImage）必须按自身 Bounds 取样，不能错位。
 func TestResizeSubImage(t *testing.T) {
 	base := image.NewRGBA(image.Rect(0, 0, 60, 60))
-	for y := 0; y < 60; y++ {
-		for x := 0; x < 60; x++ {
+	for y := range 60 {
+		for x := range 60 {
 			base.SetRGBA(x, y, color.RGBA{0, 0, 0, 255})
 		}
 	}

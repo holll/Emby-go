@@ -21,7 +21,7 @@ func bulkInsertPlaybackEvents(t *testing.T, s *Store, sessionKey string, n int) 
 	t.Helper()
 	now := time.Now().UTC().Format(time.RFC3339)
 	err := s.writeTx(func(tx *sql.Tx) error {
-		for i := 0; i < n; i++ {
+		for i := range n {
 			if _, err := tx.Exec(`INSERT INTO playback_events(user_id,session_key,seq,kind,position_ticks,created_at) VALUES(1,?,?,'progress',0,?)`,
 				sessionKey, 1_000_000+i, now); err != nil {
 				return err
@@ -59,7 +59,7 @@ func TestPlaybackPruneRunsOncePerWindow(t *testing.T) {
 	start := prunes
 	mu.Unlock()
 
-	for i := 0; i < playbackPruneEvery; i++ {
+	for i := range playbackPruneEvery {
 		record(t, s, id, "window", PlaybackProgress, int64(i))
 	}
 

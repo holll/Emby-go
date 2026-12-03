@@ -2,10 +2,11 @@ package cache
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func TestMemoryLRUAndTTL(t *testing.T) {
+func TestMemoryLRU(t *testing.T) {
 	c := NewMemory(1)
 	c.Set("a", []byte("one"), time.Hour)
 	if got, ok := c.Get("a"); !ok || string(got) != "one" {
@@ -15,11 +16,20 @@ func TestMemoryLRUAndTTL(t *testing.T) {
 	if _, ok := c.Get("a"); ok {
 		t.Fatal("LRU did not evict")
 	}
-	c.Set("c", []byte("three"), time.Millisecond)
-	time.Sleep(5 * time.Millisecond)
-	if _, ok := c.Get("c"); ok {
-		t.Fatal("TTL did not expire")
-	}
+}
+
+func TestMemoryTTL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := NewMemory(1)
+		c.Set("c", []byte("three"), time.Second)
+		if _, ok := c.Get("c"); !ok {
+			t.Fatal("entry expired before its TTL")
+		}
+		synctest.Sleep(time.Second + time.Nanosecond)
+		if _, ok := c.Get("c"); ok {
+			t.Fatal("TTL did not expire")
+		}
+	})
 }
 
 func TestRedisBehavior(t *testing.T) {

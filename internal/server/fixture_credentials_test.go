@@ -83,8 +83,6 @@ func updateFixtureUser(t *testing.T, a *App, id int64, update store.AdminUserUpd
 	return err
 }
 
-func fixtureValue[T any](value T) *T { return &value }
-
 // This is setup-only userdata, not a substitute for RecordPlaybackEvent tests.
 func seedFixturePlayback(t *testing.T, a *App, movieID, position, count int64, lastPlayed string, stopped int64) {
 	t.Helper()

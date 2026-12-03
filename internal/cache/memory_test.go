@@ -142,7 +142,7 @@ func TestMemoryCapacityBoundAcrossShards(t *testing.T) {
 
 func TestMemoryDeleteAndClear(t *testing.T) {
 	c := NewMemory(128)
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		c.Set(fmt.Sprintf("k%d", i), []byte("v"), time.Hour)
 	}
 	c.Delete("k42")
@@ -167,7 +167,7 @@ func TestMemoryShardForKeyIsStable(t *testing.T) {
 	c := NewMemory(64)
 	for _, key := range []string{"", "items:abc", "entities:scope-v1:1:Movie", "k"} {
 		first := c.shardFor(key)
-		for i := 0; i < 8; i++ {
+		for range 8 {
 			if got := c.shardFor(key); got != first {
 				t.Fatalf("key %q mapped to different shards", key)
 			}
@@ -195,11 +195,11 @@ func TestMemoryConcurrentAccess(t *testing.T) {
 
 	var writersWG, readersWG sync.WaitGroup
 	stop := make(chan struct{})
-	for w := 0; w < writers; w++ {
+	for w := range writers {
 		writersWG.Add(1)
 		go func(w int) {
 			defer writersWG.Done()
-			for r := 0; r < rounds; r++ {
+			for r := range rounds {
 				k := (w*7 + r) % keys
 				c.Set(fmt.Sprintf("k%d", k), bodies[k], time.Hour)
 				if r%17 == 0 {
@@ -212,17 +212,15 @@ func TestMemoryConcurrentAccess(t *testing.T) {
 			}
 		}(w)
 	}
-	for r := 0; r < readers; r++ {
-		readersWG.Add(1)
-		go func() {
-			defer readersWG.Done()
+	for range readers {
+		readersWG.Go(func() {
 			for {
 				select {
 				case <-stop:
 					return
 				default:
 				}
-				for i := 0; i < keys; i++ {
+				for i := range keys {
 					v, ok := c.Get(fmt.Sprintf("k%d", i))
 					if !ok {
 						continue
@@ -237,7 +235,7 @@ func TestMemoryConcurrentAccess(t *testing.T) {
 					}
 				}
 			}
-		}()
+		})
 	}
 	// 写者跑完后停止读者，再等读者退出。
 	writersWG.Wait()

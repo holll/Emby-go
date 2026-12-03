@@ -210,10 +210,10 @@ func drawReflection(canvas *image.RGBA, body *image.RGBA, ix, x int, g Geometry)
 func blendFaded(dst, src *image.RGBA, x, y, rows int) {
 	w := src.Rect.Dx()
 	mask := image.NewAlpha(image.Rect(0, 0, w, rows))
-	for j := 0; j < rows; j++ {
+	for j := range rows {
 		m := uint8(255 - int(math.Round(gradientAlpha((float64(j)+0.5)/float64(rows)))))
 		row := mask.Pix[j*mask.Stride:]
-		for i := 0; i < w; i++ {
+		for i := range w {
 			row[i] = m
 		}
 	}
@@ -265,7 +265,7 @@ func flipVertical(img *image.RGBA) {
 // 源码用 Dictionary 记录试过的下标，这里直接最多尝试 len(paths) 次：环形遍历
 // 下每个下标只会被访问一次，效果等价。
 func nextValidImage(paths []string, currentIndex int) (image.Image, int) {
-	for tried := 0; tried < len(paths); tried++ {
+	for range paths {
 		if currentIndex >= len(paths) {
 			currentIndex = 0
 		}

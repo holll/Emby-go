@@ -220,7 +220,7 @@ func TestAdminAuditPaginationBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	for i := 0; i < 105; i++ {
+	for i := range 105 {
 		if err := a.db.RecordLoginEvent(1, "admin", "192.0.2.1", true, now); err != nil {
 			t.Fatal(err)
 		}

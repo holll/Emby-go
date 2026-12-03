@@ -336,8 +336,7 @@ func (a *App) executeSprites(ctx context.Context, id int64, req spriteRequest, o
 				msg = "视频预览生成未产生新版本"
 			}
 			attrs := []any{"task_id", id, "movie_id", movieID, "interval_seconds", interval, "error", cause}
-			var processErr *artwork.MediaProcessError
-			if errors.As(cause, &processErr) {
+			if processErr, ok := errors.AsType[*artwork.MediaProcessError](cause); ok {
 				attrs = append(attrs, "media_process", processErr)
 			}
 			slog.Warn(msg, attrs...)

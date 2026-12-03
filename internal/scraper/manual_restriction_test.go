@@ -21,14 +21,14 @@ func TestPreviewManualProviderRestrictionAndStaleNumber(t *testing.T) {
 	defer ts.Close()
 	s := New(Config{BaseURL: ts.URL, Token: "test"}, nil)
 	m := store.Movie{ID: 1, Number: "OLD-001"}
-	result, err := s.PreviewManual(context.Background(), m, ManualSearch{Query: manualString("NEW-002"), MetaTubeID: manualString("FANZA")})
+	result, err := s.PreviewManual(context.Background(), m, ManualSearch{Query: new("NEW-002"), MetaTubeID: new("FANZA")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(result.Candidates) != 2 || result.Recommended != 1 || !result.Exact || result.Candidates[0].Exact || !result.Candidates[1].Exact {
 		t.Fatalf("restriction or manual number matching failed: %+v", result)
 	}
-	result, err = s.PreviewManual(context.Background(), m, ManualSearch{Query: manualString("https://example.com/movie/id"), MetaTubeID: manualString("NotPresent")})
+	result, err = s.PreviewManual(context.Background(), m, ManualSearch{Query: new("https://example.com/movie/id"), MetaTubeID: new("NotPresent")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,8 +41,8 @@ func TestPreviewManualCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	for _, opts := range []ManualSearch{
-		{Query: manualString("NEW-002")},
-		{MetaTubeID: manualString("FANZA:opaque-id")},
+		{Query: new("NEW-002")},
+		{MetaTubeID: new("FANZA:opaque-id")},
 	} {
 		s := New(Config{BaseURL: "http://127.0.0.1:1", Token: "test"}, nil)
 		if _, err := s.PreviewManual(ctx, store.Movie{}, opts); err == nil {
