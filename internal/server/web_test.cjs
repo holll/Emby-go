@@ -1714,17 +1714,18 @@ test('实际boot首scan GET悬挂不阻塞初始page或导航，统一观察器�
   const env = scanFixture((_, { signal }) => new Promise((resolve, reject) => {
     signal.addEventListener('abort', () => reject(Error('boot progress timeout')), { once: true });
   }));
-  // 范围声明：boot/scan/helper均为实际函数；认证、DOM及page渲染/导航是调用桩，非浏览器集成。
+  // boot/scan/导航入口用实际函数；认证、DOM、浏览器历史和 page 渲染使用调用桩。
   env.box.location.hash = '#overview';
   const rendered = [], events = {}, nav = env.node('nav'); nav.dataset.page = 'fixture';
   Object.assign(env.box, { token: 'fixture', fetch: async () => ({ ok: true, status: 200 }),
     window: { location: { replace() { assert.fail('unexpected redirect'); } }, addEventListener(type, fn) { events[type] = fn; } },
     localStorage: { getItem: () => 'fixture', removeItem() { assert.fail('unexpected credential removal'); } },
     closePlayer() {}, closeScrapePreview() {}, closeDetail() {}, wallMaybeLoadMore() {}, detailOverlay: env.node('detail'),
+    history: { pushState(_state, _title, hash) { env.box.location.hash = hash; } },
     page: name => { rendered.push(name); env.box.pageGen++; } });
   env.box.document.querySelectorAll = selector => selector === '.nav-item' ? [nav] : [];
   env.box.document.addEventListener = () => {};
-  vm.runInContext(section('async function boot()', '\nboot();'), env.box);
+  vm.runInContext(section('function navigatePage(', '\n// pageGen') + '\n' + section('async function boot()', '\nboot();'), env.box);
   let ready = false;
   const boot = env.box.boot().then(() => { ready = true; });
   for (let i = 0; i < 12; i++) await Promise.resolve();
@@ -1732,6 +1733,7 @@ test('实际boot首scan GET悬挂不阻塞初始page或导航，统一观察器�
   assert.deepEqual(rendered, ['overview']); assert.equal(env.gets().length, 0);
   const pending = env.fire(0); assert.equal(env.gets().length, 1); assert.equal(env.has(10000), true);
   nav.handlers.click(); assert.deepEqual(rendered, ['overview', 'fixture']);
+  assert.equal(env.box.location.hash, '#fixture');
   env.box.location.hash = '#items'; events.popstate(); assert.deepEqual(rendered, ['overview', 'fixture', 'items']);
   assert.equal(env.gets()[0].options.signal.aborted, false, 'navigation must not cancel global scan read');
   env.fire(10000); await pending; assert.equal(env.gets()[0].options.signal.aborted, true);

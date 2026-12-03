@@ -610,6 +610,48 @@ test('概览正在播放：会话卡显示用户与进度，点开进详情，�
   assert.deepEqual(await evaluate('__errors'), []);
 });
 
+test('侧栏导航：媒体墙只请求一组数据，前进后退恢复筛选', { timeout: 60000 }, async t => {
+  if (!available(t)) return;
+  const { evaluate } = await browser(t);
+  const result = await evaluate(`(async()=>{
+    const settle=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const wallRequests=()=>__calls.flatMap(({url})=>{
+      const u=new URL(url,location.href);
+      if(u.pathname==='/emby/Users/1/Items')return [['Items',u.searchParams.get('StartIndex'),u.searchParams.get('Limit')]];
+      return u.pathname==='/emby/Users/1/Views'?[['Views']]:[];
+    });
+    const read=()=>({hash:location.hash,search:location.search,wall:!!document.querySelector('#wall [data-play]'),requests:wallRequests()});
+    const traverse=async direction=>{
+      const popped=new Promise(r=>window.addEventListener('popstate',r,{once:true}));
+      __calls.length=0;
+      history[direction]();
+      await popped;
+      await settle();
+      return read();
+    };
+    __calls.length=0;
+    document.querySelector('[data-page="items"]').click();
+    await settle();
+    const clicked=read();
+    const back=await traverse('back');
+    const forward=await traverse('forward');
+    const library=document.querySelector('#wall-library-filters [data-lib]:not([data-lib=""])');
+    const libraryID=library.dataset.lib;
+    library.click();
+    await settle();
+    const clearFilter=await traverse('back');
+    const restoreFilter=await traverse('forward');
+    return {clicked,back,forward,clearFilter,restoreFilter,libraryID,errors:__errors};
+  })()`);
+  const defaultWall = {hash:'#items',search:'',wall:true,requests:[['Items','0','24'],['Views']]};
+  assert.deepEqual(result.clicked, defaultWall, '一次侧栏点击只请求一组首批数据');
+  assert.deepEqual(result.back, {hash:'',search:'',wall:false,requests:[]});
+  assert.deepEqual(result.forward, defaultWall);
+  assert.deepEqual(result.clearFilter, defaultWall);
+  assert.deepEqual(result.restoreFilter, {hash:'#items',search:`?library_id=${result.libraryID}`,wall:true,requests:[['Views'],['Items','0','100']]});
+  assert.deepEqual(result.errors, []);
+});
+
 test('媒体墙轻量首批：宽屏不额外预取，滚动续页不重不漏', { timeout: 60000 }, async t => {
   if (!available(t)) return;
   const { call, evaluate } = await browser(t);

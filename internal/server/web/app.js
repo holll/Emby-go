@@ -325,7 +325,7 @@ async function pageOverview() {
   };
   tasksBox.addEventListener('click', event => {
     if (!current() || !event.target.closest('[data-task-open]')) return;
-    location.hash = '#tasks'; page('tasks');
+    navigatePage('tasks');
   });
   const readActivity = async () => {
     if (!current()) return;
@@ -1063,7 +1063,7 @@ async function pageItems() {
       refreshPage(pageItems, gen);
     });
   });
-  document.querySelector('#wall-scrape')?.addEventListener('click', () => { location.hash = '#scrape'; page('scrape'); });
+  document.querySelector('#wall-scrape')?.addEventListener('click', () => navigatePage('scrape'));
   const probeButton = document.querySelector('#probe-media');
   if (probeButton) probeButton.addEventListener('click', runProbeAll);
   // 管理任务仅在用户展开维护区时恢复观察，不污染正常浏览抓包。
@@ -4123,6 +4123,13 @@ const pages = {
   tasks: pageTasks
 };
 
+function navigatePage(name) {
+  const hash = '#' + name;
+  // 显式导航只由这里渲染；直接设置 location.hash 也会触发 popstate。
+  if (location.hash !== hash) history.pushState(null, '', hash);
+  void page(name);
+}
+
 // pageGen 是本轮导航的代号。页面函数在 await 之后拿它比对：快速连点导航时，
 // 先发出的慢请求可能后返回，把已经渲染好的新页面整页覆盖掉（导航高亮还停在新的那个）。
 let pageGen = 0;
@@ -4882,11 +4889,7 @@ async function boot() {
     versionBtn.title = '仅管理员可检查更新';
   }
   if (me && me.is_admin) initUpgrade(location.hash !== '#items');
-  // 导航写 hash 并压入历史，配合 popstate 让浏览器前进/后退在页面间往返。
-  document.querySelectorAll('.nav-item').forEach(button => button.addEventListener('click', () => {
-    if (location.hash !== '#' + button.dataset.page) location.hash = button.dataset.page;
-    page(button.dataset.page);
-  }));
+  document.querySelectorAll('.nav-item').forEach(button => button.addEventListener('click', () => navigatePage(button.dataset.page)));
   // 前进/后退时按 URL（hash + query）重渲染当前页，筛选条件随 URL 一并恢复。
   window.addEventListener('popstate', () => {
     const hash = location.hash.replace('#', ''), name = hash === 'activity' ? 'firewall' : hash;
