@@ -96,7 +96,7 @@ func TestNFOSpecialFileChild(t *testing.T) {
 		err = UpdateScraped(path, ScrapeFields{Overwrite: true, Title: "updated"})
 	case "UpdateScrapedWithAutoMarks":
 		var owned []string
-		owned, err = UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true, Title: "updated"}, []string{"C"}, []string{"UC"})
+		owned, _, err = UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true, Title: "updated"}, []string{"C"}, []string{"UC"})
 		if owned != nil {
 			t.Fatalf("failed update returned ownership: %v", owned)
 		}

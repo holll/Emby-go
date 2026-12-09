@@ -31,12 +31,12 @@ func TestSnapshotGrowthPreservesReadError(t *testing.T) {
 					scanWrite(t, meta, "<movie><title>Original</title></movie>")
 				}
 				lib := store.Library{Path: root}
-				groups, err := enumerateGroupsContext(context.Background(), lib)
+				groups, err := enumerateGroupsContext(context.Background(), lib, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				for key, group := range groups {
-					inputs, err := readGroupInputs(lib, key, group)
+					inputs, err := readGroupInputs(lib, key, group, true)
 					if err != nil {
 						t.Fatal(err)
 					}

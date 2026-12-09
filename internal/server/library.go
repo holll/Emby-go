@@ -354,28 +354,25 @@ func (a *App) invalidateImageTag(paths ...string) {
 	}
 }
 
-// invalidateNFOStreams 失效指定 NFO 的流信息缓存（刮削/编辑改写 NFO 后调用）。
-// probe 的整库任务结束后会整体清空；单条写入必须精确失效，否则详情抽屉
-// 与 PlaybackInfo 会继续返回旧参数。
+// invalidateNFOStreams invalidates both the stream entries and their tags.
+// Walk the cache once for a batch. A tag contains no '|', but the path can.
 func (a *App) invalidateNFOStreams(nfoPaths ...string) {
-	for _, path := range nfoPaths {
-		a.dropNFOCache(path)
+	if len(nfoPaths) == 0 {
+		return
 	}
-}
-
-// dropNFOCache 丢弃某个 NFO 的缓存条目并失效它的 mtime tag。
-// 缓存键是「路径 + tag」，只删键不够：tag 若还在缓存里，下一次请求会拼出同一个键。
-// 两个锁不嵌套获取，避免与 nfoEntry 的取锁顺序相左。
-func (a *App) dropNFOCache(nfoPath string) {
-	prefix := nfoPath + "|"
+	paths := make(map[string]struct{}, len(nfoPaths))
+	for _, path := range nfoPaths {
+		paths[path] = struct{}{}
+	}
 	a.nfoMu.Lock()
 	for key := range a.nfos {
-		if strings.HasPrefix(key, prefix) {
+		path := key[:strings.LastIndexByte(key, '|')]
+		if _, ok := paths[path]; ok {
 			delete(a.nfos, key)
 		}
 	}
 	a.nfoMu.Unlock()
-	a.invalidateImageTag(nfoPath) // a.tags 是同一张 tag 缓存，图片与 NFO 共用
+	a.invalidateImageTag(nfoPaths...)
 }
 
 // libraryCoverFileName 管理端上传的库封面文件名（固定名，上传时统一转 webp）。
@@ -400,11 +397,11 @@ func (a *App) cachedBody(key string) ([]byte, bool) {
 // 管理端上传 → 库根目录自带的 poster/folder/cover/default 图片（webp/jpg/jpeg/png 均可）
 // → 已生效的自动拼贴封面（Emby 的媒体库封面形态，960×540）
 // → 库内最近入库影片的代表图（宽图优先）。
-// 解析要多次 stat 媒体盘并可能回查库，按库版本号缓存（空结果同样缓存）。
+// 解析要多次 stat 媒体盘并可能回查库，正负结果都按封面版本缓存。
 // 生效记录的 SourceHash 进缓存键：换封面后自然换键，不用遍历删旧键。
 func (a *App) libraryCoverPath(l store.Library) string {
 	applied := a.appliedLibraryCovers()[l.ID]
-	key := "libcover:" + a.db.Version("g:version") + ":" + strconv.FormatInt(l.ID, 10) + ":" + applied.SourceHash
+	key := "libcover:v2:" + a.db.LibraryCoverVersion() + ":" + strconv.FormatInt(l.ID, 10) + ":" + applied.SourceHash
 	if b, ok := a.cachedBody(key); ok {
 		return string(b)
 	}

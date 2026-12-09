@@ -33,3 +33,27 @@ func applyMigration21(tx *sql.Tx) error {
 	}
 	return nil
 }
+
+const recentMoviesSortMigrationVersion = 26
+
+// Keep the ascending index from migration 21 for DateCreated ascending.
+// Recent lists use descending timestamps but ascending IDs to break ties.
+var migration26Statements = []string{
+	`CREATE INDEX IF NOT EXISTS idx_movies_visible_recent ON movies(created_at DESC, id ASC) WHERE status IN ('success','manual')`,
+	`CREATE INDEX IF NOT EXISTS idx_movies_visible_library_recent ON movies(library_id, created_at DESC, id ASC) WHERE status IN ('success','manual')`,
+	`ANALYZE idx_movies_visible_recent`,
+	`ANALYZE idx_movies_visible_library_recent`,
+}
+
+func migration26Checksum() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(migration26Statements, "\n"))))
+}
+
+func applyMigration26(tx *sql.Tx) error {
+	for _, statement := range migration26Statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("schema migration %d: %w", recentMoviesSortMigrationVersion, err)
+		}
+	}
+	return nil
+}

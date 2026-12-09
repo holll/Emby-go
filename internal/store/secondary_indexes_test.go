@@ -97,9 +97,9 @@ func TestSecondaryIndexQueryPlans(t *testing.T) {
 			statement: "EXPLAIN QUERY PLAN SELECT id FROM movies WHERE status IN ('success','manual') ORDER BY premiered ASC, id LIMIT 100 OFFSET 2000",
 		},
 		{
-			name:      "全局按入库时间去临时排序",
+			name:      "全局按入库时间升序",
 			index:     "idx_movies_visible_created_at",
-			statement: "EXPLAIN QUERY PLAN SELECT id FROM movies WHERE status IN ('success','manual') ORDER BY created_at DESC, id LIMIT 100 OFFSET 2000",
+			statement: "EXPLAIN QUERY PLAN SELECT id FROM movies WHERE status IN ('success','manual') ORDER BY created_at ASC, id LIMIT 100 OFFSET 2000",
 		},
 		{
 			name:      "全局按评分去临时排序",

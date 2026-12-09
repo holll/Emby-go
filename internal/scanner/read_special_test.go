@@ -371,7 +371,7 @@ func TestScanSpecialFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inputs, err := readGroupInputs(lib, source, []candidate{{path: source, info: info}})
+		inputs, err := readGroupInputs(lib, source, []candidate{{path: source, info: info}}, true)
 		if err != nil {
 			t.Fatal(err)
 		}

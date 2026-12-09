@@ -51,7 +51,7 @@ func TestOrganizeAutoMarksPolicy(t *testing.T) {
 			}
 			// Existing scraping uses exactly the same policy, including blank tag protection.
 			scrape := writeTempNFO(t, original)
-			owned, err := UpdateScrapedWithAutoMarks(scrape, ScrapeFields{Overwrite: tt.overwrite}, tt.previous, tt.current)
+			owned, _, err := UpdateScrapedWithAutoMarks(scrape, ScrapeFields{Overwrite: tt.overwrite}, tt.previous, tt.current)
 			if err != nil || !slices.Equal(owned, plan.Owned) {
 				t.Fatalf("scrape ownership=%q err=%v", owned, err)
 			}

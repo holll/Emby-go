@@ -25,13 +25,16 @@ type Progress struct {
 
 // ItemResult 单部影片的刮削结果。
 type ItemResult struct {
-	MovieID  int64
-	Title    string
-	Status   string // success / skipped / failed
-	Reason   string
-	Provider string
-	Number   string
-	Images   []string
+	MovieID    int64
+	Title      string
+	Status     string // success / skipped / failed
+	Reason     string
+	Provider   string
+	Number     string
+	Images     []string
+	NFOPath    string
+	LibraryID  int64
+	SourcePath string
 	// Fatal 标记这次失败是否属于环境性故障（MetaTube 不可达/鉴权失败）。
 	// 只有它累加连续失败计数并参与熔断：源站元数据不全这类单条数据问题一批里可能
 	// 连续出现，算进去会把整批任务误判为「MetaTube 挂了」而中止（见 runMovies）。
@@ -51,7 +54,7 @@ type RunOptions struct {
 	OnlyMissing bool
 	Limit       int
 	Overwrite   bool
-	// RefreshPerMovie 为真时每部写完立即单文件重扫（单条路径）；批量为假，结束后整库扫一次。
+	// RefreshPerMovie 为真时每部写完立即单文件重扫（单条路径）；批量为假，由调用方按落盘结果刷新。
 	RefreshPerMovie bool
 	// OnProgress 每次处理完一部回调一次（可为 nil），同一轮先交付 OnProgress 再交付 OnItem，回调之间不并发。
 	OnProgress func(Progress)
@@ -253,11 +256,12 @@ func (s *Scraper) applyScrapeChoice(ctx context.Context, movie store.Movie, resu
 		Provider: chosen.Provider, ID: chosen.ID, Position: position,
 		Overwrite: opts.Overwrite, Refresh: opts.RefreshPerMovie,
 	})
+	result.Images, result.NFOPath = applied.Images, applied.NFOPath
+	result.LibraryID, result.SourcePath = movie.LibraryID, movie.SourcePath
 	if err != nil {
 		return s.recordFailure(movie, result, err, "写入失败")
 	}
 	result.Status = StatusSuccess
-	result.Images = applied.Images
 	if applied.AutoMarksError != "" {
 		result.Reason = autoMarksReviewMessage
 	}

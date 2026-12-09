@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"emby-go/internal/store"
@@ -90,6 +91,43 @@ func TestPrivateArtworkSurvivesScanWithoutNFO(t *testing.T) {
 	}
 }
 
+func TestSparseArtworkSnapshotMatchesOrderedProbes(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "A.STRM")
+	scanWrite(t, source, "https://media.test/video.mp4")
+	scanWrite(t, filepath.Join(root, "A.NFO"), "<movie/>")
+	withHint := func() []imageSnapshot {
+		t.Helper()
+		got, err := snapshotImages(root, source, true)
+		want, wantErr := snapshotImages(root, source, false)
+		if err != nil || wantErr != nil || !slices.Equal(got, want) {
+			t.Fatalf("sparse = %v, %v; ordered = %v, %v", got, err, want, wantErr)
+		}
+		return got
+	}
+	if !onlyMediaSidecars(root) || len(withHint()) != 3 {
+		t.Fatal("media-only directory did not use the no-artwork path")
+	}
+	before, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanWrite(t, filepath.Join(root, "folder.jpg"), "fallback")
+	scanWrite(t, filepath.Join(root, "poster.webp"), "preferred")
+	extra := filepath.Join(root, "extrafanart")
+	if err := os.Mkdir(extra, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scanWrite(t, filepath.Join(extra, "fanart1.webp"), "extra")
+	if err := os.Chtimes(root, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	got := withHint()
+	if onlyMediaSidecars(root) || len(got) != 4 || filepath.Base(got[0].Path) != "poster.webp" || got[3].Kind != "extra_backdrop" {
+		t.Fatalf("fresh listing missed added artwork: %+v", got)
+	}
+}
+
 func TestPrivateArtworkSnapshotDoesNotFollowSymlink(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.jpg")
@@ -99,7 +137,7 @@ func TestPrivateArtworkSnapshotDoesNotFollowSymlink(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "A.strm.poster.jpg")); err != nil {
 		t.Skip(err)
 	}
-	images, err := snapshotImages(root, filepath.Join(root, "A.strm"))
+	images, err := snapshotImages(root, filepath.Join(root, "A.strm"), true)
 	if err != nil {
 		t.Fatal(err)
 	}

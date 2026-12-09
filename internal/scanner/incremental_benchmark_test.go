@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -116,5 +117,46 @@ func BenchmarkScanComparison(b *testing.B) {
 				})
 			}
 		}
+	}
+}
+
+func BenchmarkScanSparseArtwork(b *testing.B) {
+	for _, pictures := range []bool{false, true} {
+		b.Run(fmt.Sprintf("pictures=%t", pictures), func(b *testing.B) {
+			const count = 200
+			root := b.TempDir()
+			for i := range count {
+				dir := filepath.Join(root, strconv.Itoa(i))
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					b.Fatal(err)
+				}
+				scanWrite(b, filepath.Join(dir, "Film.strm"), "https://media.test/a.mp4")
+				scanWrite(b, filepath.Join(dir, "Film.nfo"), "<movie><title>Film</title></movie>")
+				if pictures {
+					for _, name := range []string{"poster.webp", "fanart.webp", "landscape.webp"} {
+						scanWrite(b, filepath.Join(dir, name), "image")
+					}
+				}
+			}
+			s, err := store.Open(filepath.Join(b.TempDir(), "bench.db"))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer s.Close()
+			lib, err := s.AddLibrary("benchmark", root)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := ScanWithOptions(b.Context(), s, lib, ScanOptions{Mode: ScanModeFull}, nil); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				got, err := ScanWithOptions(b.Context(), s, lib, ScanOptions{Mode: ScanModeIncremental}, nil)
+				if err != nil || got.UnchangedGroups != count || got.IndexChanged || !got.CleanupPerformed {
+					b.Fatalf("unchanged scan: %+v %v", got, err)
+				}
+			}
+		})
 	}
 }

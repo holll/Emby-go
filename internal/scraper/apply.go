@@ -44,7 +44,7 @@ type ApplyOptions struct {
 	ID        string
 	Overwrite bool
 	// Refresh 为真时写入后立即单文件重扫该片（单条手动路径用）；
-	// 批量/定时路径传 false，由调用方在全部结束后整库扫一次。
+	// 批量/定时路径传 false，由调用方根据落盘结果定向刷新。
 	Refresh bool
 	// Position 是标记里的裁切位置，只作用于主海报（primary）；nil 表示沿用上游默认。
 	Position *float64
@@ -61,6 +61,7 @@ type ApplyResult struct {
 	Number     string
 	Title      string
 	Translated bool
+	NFOPath    string   // 实际提交的 NFO；即使随后取消也保留
 	Images     []string // 落盘的图片路径（供上层失效 tag 缓存）
 	ImageCount int
 	ImageWarn  []string
@@ -170,10 +171,11 @@ func (s *Scraper) Apply(ctx context.Context, movie store.Movie, info metatube.Mo
 	if hasMark {
 		currentMarks = []string{mark.Tag}
 	}
-	owned, err := writeNFO(movie, fields, currentMarks)
+	path, owned, err := writeNFO(movie, fields, currentMarks)
 	if err != nil {
 		return result, err
 	}
+	result.NFOPath = path
 	// NFO 已提交，先记下实际归属再检查取消，避免后续重扫或取消漏记已提交的标签。
 	// 这不是联合事务；失败必须保留为部分成功，不能用重扫猜回归属。
 	if !slices.Equal(movie.AutoMarks, owned) {
@@ -201,7 +203,7 @@ func (s *Scraper) Apply(ctx context.Context, movie store.Movie, info metatube.Mo
 		}
 	}
 	// 单条路径：写完立即单文件重扫，让元数据马上对 API 生效。
-	// 批量路径不在这里扫（逐部重扫是 O(n²)），由调用方在全部结束后整库扫一次。
+	// 批量路径交付实际落盘结果，由调用方在任务收尾按组刷新。
 	if opts.Refresh && s.store != nil {
 		if err := s.rescan(movie); err != nil {
 			// 重扫失败不算刮削失败：NFO 已落盘，下次扫库会把元数据带进索引。
@@ -579,13 +581,17 @@ func splitReleaseDate(raw string) (string, int) {
 
 // writeNFO 走标签级更新器写盘。NFO 位置以影片已登记的 NFOPath 为准；
 // 没有时按 scanner 的约定新建，多分段影片使用去掉 CD 后缀的共享 NFO。
-func writeNFO(movie store.Movie, fields nfo.ScrapeFields, current []string) ([]string, error) {
+func writeNFO(movie store.Movie, fields nfo.ScrapeFields, current []string) (string, []string, error) {
 	path := strings.TrimSpace(movie.NFOPath)
 	if path == "" {
 		path = nfo.SidecarPath(movie.SourcePath, len(movie.AdditionalParts) > 0)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return nfo.UpdateScrapedWithAutoMarks(path, fields, movie.AutoMarks, current)
+	owned, written, err := nfo.UpdateScrapedWithAutoMarks(path, fields, movie.AutoMarks, current)
+	if !written {
+		path = ""
+	}
+	return path, owned, err
 }

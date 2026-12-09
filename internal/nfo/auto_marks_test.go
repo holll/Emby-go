@@ -30,7 +30,7 @@ func TestUpdateScrapedWithAutoMarksMerge(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			body := "<movie>\n<!--keep-->\n<custom><tag>nested</tag></custom>\n<ext:tag xmlns:ext=\"urn:other\">extension</ext:tag>\n" + strings.Join(renderList("tag", tt.old, ""), "") + "</movie>"
 			path := writeTempNFO(t, body)
-			owned, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true, Tags: tt.upstream, Title: "updated"}, tt.previous, tt.current)
+			owned, _, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true, Tags: tt.upstream, Title: "updated"}, tt.previous, tt.current)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -71,7 +71,7 @@ func TestUpdateScrapedWithAutoMarksProtected(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			body := "<movie>" + tt.tags + tt.lock + "</movie>"
 			path := writeTempNFO(t, body)
-			owned, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: tt.overwrite, Tags: []string{"upstream"}}, tt.previous, []string{"mark", "new"})
+			owned, _, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: tt.overwrite, Tags: []string{"upstream"}}, tt.previous, []string{"mark", "new"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -90,7 +90,7 @@ func TestUpdateScrapedWithAutoMarksCreateAndFill(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		owned, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Title: "title", Tags: []string{"upstream", "collision"}}, []string{"old"}, []string{"collision", "new"})
+		owned, _, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Title: "title", Tags: []string{"upstream", "collision"}}, []string{"old"}, []string{"collision", "new"})
 		if err != nil || !slices.Equal(owned, []string{"new"}) {
 			t.Fatalf("create=%v owned=%q err=%v", create, owned, err)
 		}
@@ -112,7 +112,7 @@ func TestUpdateScrapedWithAutoMarksErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{broken, t.TempDir(), writeFailure, createFailure} {
-		owned, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true}, []string{"old"}, []string{"new"})
+		owned, _, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true}, []string{"old"}, []string{"new"})
 		if err == nil || len(owned) != 0 {
 			t.Errorf("path=%q returned owned=%q err=%v", path, owned, err)
 		}
@@ -129,7 +129,7 @@ func TestUpdateScrapedWithAutoMarksSharesPathLock(t *testing.T) {
 	for range 20 {
 		for _, update := range []func() error{
 			func() error {
-				_, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true}, nil, []string{"mark"})
+				_, _, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true}, nil, []string{"mark"})
 				return err
 			},
 			func() error {

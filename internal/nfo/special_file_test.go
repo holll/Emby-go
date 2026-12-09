@@ -34,7 +34,7 @@ func TestNFOOrdinaryFileSymlinkCompatibility(t *testing.T) {
 				err = UpdateScraped(path, ScrapeFields{Overwrite: true, Title: "updated"})
 			case "UpdateScrapedWithAutoMarks":
 				var owned []string
-				owned, err = UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true, Title: "updated"}, []string{"C"}, []string{"UC"})
+				owned, _, err = UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true, Title: "updated"}, []string{"C"}, []string{"UC"})
 				if err == nil && !slices.Equal(owned, []string{"UC"}) {
 					t.Fatalf("ownership: %v", owned)
 				}

@@ -56,7 +56,7 @@ func TestVersionPublishesExactCommittedValue(t *testing.T) {
 	a.Close()
 	b.Close()
 	reopened := versionStore(t, path)
-	if reopened.Version("g:version") != "4" {
+	if reopened.Version("g:version") != "4" || reopened.LibraryCoverVersion() != "4" {
 		t.Fatal("reopen did not load committed version")
 	}
 }
@@ -152,6 +152,16 @@ func TestVersionPublicationNeverRegresses(t *testing.T) {
 	wg.Wait()
 	if s.Version("g:version") != "100" {
 		t.Fatal("concurrent publication did not retain maximum")
+	}
+}
+
+func TestLibraryCoverVersionWithOutOfOrderPublication(t *testing.T) {
+	var s Store
+	advanceVersion(&s.gversion, 14) // Newer userdata commit publishes first.
+	s.publishVersion(12)
+	s.publishVersion(11)
+	if s.Version("g:version") != "14" || s.LibraryCoverVersion() != "12" {
+		t.Fatal("catalog publication must advance the cover independently of userdata")
 	}
 }
 

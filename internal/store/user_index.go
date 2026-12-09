@@ -55,6 +55,6 @@ func (s *Store) writeIndexedUserData(userID, id int64, statement string, value i
 	if err != nil {
 		return UserData{}, err
 	}
-	s.publishVersion(version)
+	advanceVersion(&s.gversion, version)
 	return data, nil
 }

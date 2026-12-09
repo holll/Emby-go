@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"strconv"
+	"sync/atomic"
 )
 
 // BumpVersion atomically advances global and library versions. Publish the exact
@@ -68,12 +69,22 @@ func bumpLibraryVersionTx(tx *sql.Tx, libraryID int64) error {
 	return err
 }
 
-// publishVersion tolerates post-commit goroutines resuming out of order. A late
-// publisher must not replace a newer version with an older committed value.
-// This is a local mirror, not cross-process cache coherence or a restore epoch.
+// LibraryCoverVersion skips only userdata writes that cannot change a cover.
+// It uses committed global version numbers; on restart it starts at g:version.
+func (s *Store) LibraryCoverVersion() string {
+	return strconv.FormatInt(s.coverVersion.Load(), 10)
+}
+
 func (s *Store) publishVersion(version int64) {
-	for current := s.gversion.Load(); version > current; current = s.gversion.Load() {
-		if s.gversion.CompareAndSwap(current, version) {
+	advanceVersion(&s.coverVersion, version)
+	advanceVersion(&s.gversion, version)
+}
+
+// Post-commit publishers may resume out of order. Advance each local mirror
+// independently: an older catalog commit can follow a newer userdata publisher.
+func advanceVersion(mirror *atomic.Int64, version int64) {
+	for current := mirror.Load(); version > current; current = mirror.Load() {
+		if mirror.CompareAndSwap(current, version) {
 			return
 		}
 	}

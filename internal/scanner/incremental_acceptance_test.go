@@ -91,12 +91,12 @@ func TestIncrementalNFOSameStatAndLazyDecode(t *testing.T) {
 	if err != nil || movie.Title != "Bravo" {
 		t.Fatalf("movie %+v %v", movie, err)
 	}
-	groups, err := enumerateGroupsContext(context.Background(), lib)
+	groups, err := enumerateGroupsContext(context.Background(), lib, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for key, group := range groups {
-		inputs, err := readGroupInputs(lib, key, group)
+		inputs, err := readGroupInputs(lib, key, group, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,12 +178,12 @@ func TestIncrementalSnapshotStability(t *testing.T) {
 			scanWrite(t, source, "https://media.test/a.mp4")
 			scanWrite(t, filepath.Join(root, "Film-CD2.strm"), "https://media.test/2.mp4")
 			lib := store.Library{Path: root}
-			groups, err := enumerateGroupsContext(context.Background(), lib)
+			groups, err := enumerateGroupsContext(context.Background(), lib, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for key, group := range groups {
-				inputs, err := readGroupInputs(lib, key, group)
+				inputs, err := readGroupInputs(lib, key, group, true)
 				if err != nil {
 					t.Fatal(err)
 				}

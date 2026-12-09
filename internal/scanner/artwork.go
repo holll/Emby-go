@@ -2,12 +2,42 @@ package scanner
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 )
+
+const sparseArtworkProbeLimit = 8
+
+// onlyMediaSidecars checks a fresh, bounded listing. STRM and NFO names cannot
+// name any artwork candidate, even on case-insensitive filesystems. Any other
+// entry or inability to list leaves selection and errors to the ordered probes.
+func onlyMediaSidecars(dir string) bool {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	f, err := root.Open(".")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(sparseArtworkProbeLimit)
+	if (err != nil && err != io.EOF) || len(names) == sparseArtworkProbeLimit {
+		return false
+	}
+	for _, name := range names {
+		ext := filepath.Ext(name)
+		if !strings.EqualFold(ext, ".strm") && !strings.EqualFold(ext, ".nfo") {
+			return false
+		}
+	}
+	return true
+}
 
 // extraBackdropSnapshots inventories the approved on-disk layout in numeric order.
 // Canonical regular fanartN.webp and legacy fanartN.jpg files are assets;

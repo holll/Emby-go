@@ -22,8 +22,9 @@ import (
 // Store 的 gversion 是 kv 中 'g:version' 的进程内镜像：列表/详情缓存键都含该值，
 // 每个请求都要读一次，走内存可免去单连接 SQLite 的串行查询。
 type Store struct {
-	db       *sql.DB
-	gversion atomic.Int64
+	db           *sql.DB
+	gversion     atomic.Int64
+	coverVersion atomic.Int64
 	// featuresReady 在首次倒排特征回填结束时关闭（见 Open）。
 	featuresReady chan struct{}
 	// 特征回填进度与取消（DB-10）：Done/Total 供诊断接口读取，Cancel 用于 Close 时尽快收尾。
@@ -146,6 +147,7 @@ func Open(path string) (*Store, error) {
 	_ = db.QueryRow("SELECT value FROM kv WHERE key='g:version'").Scan(&version)
 	if n, err := strconv.ParseInt(version, 10, 64); err == nil {
 		s.gversion.Store(n)
+		s.coverVersion.Store(n)
 	}
 	// 存量库回填相似度倒排特征（此后由 IndexMovie 增量维护）。
 	// 放后台跑：两万部的库回填要十几秒，不能让启动卡在这里；回填期间相似推荐

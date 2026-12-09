@@ -109,16 +109,17 @@ type recordPlan struct {
 }
 
 type groupInputs struct {
-	key      string
-	library  store.Library
-	members  []memberInput
-	stacked  bool
-	primary  int
-	parts    []int
-	nfos     map[string]nfoFileInput // key: "sidecar:"|shared:" path"
-	records  []recordPlan
-	images   []imageSnapshot
-	snapshot groupSnapshot
+	key                string
+	library            store.Library
+	members            []memberInput
+	stacked            bool
+	primary            int
+	parts              []int
+	nfos               map[string]nfoFileInput // key: "sidecar:"|shared:" path"
+	records            []recordPlan
+	images             []imageSnapshot
+	snapshot           groupSnapshot
+	probeSparseArtwork bool
 }
 
 // ScanWithOptions enumerates the full disk inventory and, in incremental mode,
@@ -183,7 +184,8 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 	if err != nil {
 		return fail(fmt.Errorf("index evidence: %w", err))
 	}
-	groups, err := enumerateGroupsContext(ctx, lib)
+	artworkHints := make(map[string]int)
+	groups, err := enumerateGroupsContext(ctx, lib, artworkHints)
 	if err != nil {
 		return fail(fmt.Errorf("enumerate: %w", err))
 	}
@@ -197,7 +199,6 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 	report(0, "")
 
 	keys := slices.Sorted(maps.Keys(groups))
-
 	expected := make(map[string]int64)
 	committedKeys := make([]string, 0, len(keys))
 	complete := true
@@ -207,7 +208,7 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 			return result, ctxErr
 		}
 		group := groups[key]
-		inputs, readErr := readGroupInputs(lib, key, group)
+		inputs, readErr := readGroupInputs(lib, key, group, artworkHints[filepath.Dir(group[0].path)] < sparseArtworkProbeLimit)
 		if readErr != nil {
 			result.Incomplete = true
 			if errors.Is(readErr, ErrSourceTooLarge) || errors.Is(readErr, nfo.ErrTooLarge) || errors.Is(readErr, regularfile.ErrNotRegular) {
@@ -227,7 +228,17 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 		if fpErr != nil {
 			return result, fpErr
 		}
-		if matchErr := inputs.stillMatches(); matchErr != nil {
+		state, hasBaseline := states[key]
+		previousFingerprint, baseline, _ := strings.Cut(state.Fingerprint, ":")
+		unchanged := mode == ScanModeIncremental && hasBaseline && state.FingerprintVersion == scanFingerprintVersion &&
+			previousFingerprint == fingerprint && scanEvidenceMatches(state, evidence)
+		verify := inputs.stillMatches
+		if unchanged {
+			// This branch never commits a group. The fresh final inventory checks
+			// membership for all unchanged groups together before any cleanup.
+			verify = inputs.filesStillMatch
+		}
+		if matchErr := verify(); matchErr != nil {
 			result.Incomplete = true
 			if errors.Is(matchErr, ErrSourceTooLarge) || errors.Is(matchErr, nfo.ErrTooLarge) || errors.Is(matchErr, regularfile.ErrNotRegular) {
 				result.Skipped += len(group)
@@ -243,23 +254,17 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 		if err := health(); err != nil {
 			return fail(err)
 		}
-		state, hasBaseline := states[key]
-		previousFingerprint, baseline, _ := strings.Cut(state.Fingerprint, ":")
-		if mode == ScanModeIncremental {
-			if hasBaseline && state.FingerprintVersion == scanFingerprintVersion &&
-				previousFingerprint == fingerprint &&
-				scanEvidenceMatches(state, evidence) {
-				for _, source := range state.Sources {
-					if source.ExpectedMovieID > 0 {
-						expected[source.Path] = source.ExpectedMovieID
-					}
+		if unchanged {
+			for _, source := range state.Sources {
+				if source.ExpectedMovieID > 0 {
+					expected[source.Path] = source.ExpectedMovieID
 				}
-				committedKeys = append(committedKeys, key)
-				result.UnchangedGroups++
-				result.GroupsDone = index + 1
-				report(index+1, key)
-				continue
 			}
+			committedKeys = append(committedKeys, key)
+			result.UnchangedGroups++
+			result.GroupsDone = index + 1
+			report(index+1, key)
+			continue
 		}
 		built, buildErr := buildRecords(lib, inputs, manualPaths)
 		if buildErr != nil {
@@ -387,7 +392,7 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 		// Oversized/non-regular inputs were skipped with warnings, not read failures.
 		return result, nil
 	}
-	finalGroups, err := enumerateGroupsContext(ctx, lib)
+	finalGroups, err := enumerateGroupsContext(ctx, lib, nil)
 	if err != nil {
 		return fail(err)
 	}
@@ -437,7 +442,9 @@ func (r *Result) Merge(other Result) {
 	r.IndexedSources = append(r.IndexedSources, other.IndexedSources...)
 }
 
-func enumerateGroupsContext(ctx context.Context, lib store.Library) (map[string][]candidate, error) {
+// artworkHints, when requested, counts media-only entries up to the probe
+// limit. Other entries disable the hint. Only a fresh listing can prove absence.
+func enumerateGroupsContext(ctx context.Context, lib store.Library, artworkHints map[string]int) (map[string][]candidate, error) {
 	groups := make(map[string][]candidate)
 	err := filepath.Walk(lib.Path, func(path string, info os.FileInfo, walkErr error) error {
 		if err := ctx.Err(); err != nil {
@@ -449,21 +456,21 @@ func enumerateGroupsContext(ctx context.Context, lib store.Library) (map[string]
 		if path == lib.Path && !info.IsDir() {
 			return errors.New("媒体库路径不是目录: " + lib.Path)
 		}
-		if info.IsDir() {
+		ext := filepath.Ext(path)
+		isSTRM := strings.EqualFold(ext, ".strm")
+		if artworkHints != nil && path != lib.Path {
+			dir := filepath.Dir(path)
+			if !isSTRM && !strings.EqualFold(ext, ".nfo") {
+				artworkHints[dir] = sparseArtworkProbeLimit
+			} else if artworkHints[dir] < sparseArtworkProbeLimit {
+				artworkHints[dir]++
+			}
+		}
+		if info.IsDir() || !isSTRM {
 			return nil
 		}
-		if !strings.EqualFold(filepath.Ext(path), ".strm") {
-			return nil
-		}
-		base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-		item := candidate{path: path, info: info, base: base}
-		if match := cdPartPattern.FindStringSubmatch(base); match != nil {
-			item.base = match[1]
-			item.part = parsePart(match[2])
-			item.groupKey = filepath.Join(filepath.Dir(path), strings.ToLower(match[1]))
-		} else {
-			item.groupKey = path
-		}
+		item := scanCandidateForPath(path)
+		item.info = info
 		groups[item.groupKey] = append(groups[item.groupKey], item)
 		return nil
 	})
@@ -536,7 +543,7 @@ func sameStringSet(a, b []string) bool {
 	return true
 }
 
-func readGroupInputs(lib store.Library, key string, group []candidate) (*groupInputs, error) {
+func readGroupInputs(lib store.Library, key string, group []candidate, probeSparseArtwork bool) (*groupInputs, error) {
 	sorted := append([]candidate(nil), group...)
 	sort.Slice(sorted, func(i, j int) bool {
 		if sorted[i].part != sorted[j].part {
@@ -544,7 +551,7 @@ func readGroupInputs(lib store.Library, key string, group []candidate) (*groupIn
 		}
 		return sorted[i].path < sorted[j].path
 	})
-	inputs := &groupInputs{key: key, library: lib, nfos: make(map[string]nfoFileInput)}
+	inputs := &groupInputs{key: key, library: lib, nfos: make(map[string]nfoFileInput), probeSparseArtwork: probeSparseArtwork}
 	for _, item := range sorted {
 		member, err := readMemberInput(item)
 		if err != nil {
@@ -596,7 +603,7 @@ func readGroupInputs(lib store.Library, key string, group []candidate) (*groupIn
 			inputs.nfos["shared:"+shared] = sharedInput
 		}
 		record.movie = store.Movie{LibraryID: lib.ID, SourcePath: record.member.path, OutputDir: filepath.Dir(record.member.path), Status: "pending", AdditionalParts: partPaths(record.parts)}
-		images, err := snapshotImages(record.movie.OutputDir, record.movie.SourcePath)
+		images, err := snapshotImages(record.movie.OutputDir, record.movie.SourcePath, inputs.probeSparseArtwork)
 		if err != nil {
 			return nil, err
 		}
@@ -678,7 +685,14 @@ func sameInventory(a, b map[string][]candidate) bool {
 func (n nfoFileInput) missingOrInvalid() bool { return !n.present || n.parseErr != nil }
 
 // snapshotImages mirrors imageutil's ordered selection, but does not hide I/O errors.
-func snapshotImages(dir, sourcePath string) ([]imageSnapshot, error) {
+func snapshotImages(dir, sourcePath string, probeSparseArtwork bool) ([]imageSnapshot, error) {
+	if probeSparseArtwork && onlyMediaSidecars(dir) {
+		return []imageSnapshot{
+			{Source: sourcePath, Kind: "poster"},
+			{Source: sourcePath, Kind: "backdrop"},
+			{Source: sourcePath, Kind: "landscape"},
+		}, nil
+	}
 	var result []imageSnapshot
 	for _, kind := range []string{"poster", "backdrop", "landscape"} {
 		if kind == "poster" && sourcePath != "" {
@@ -802,9 +816,9 @@ func (inputs *groupInputs) updateSignatures() (string, string, error) {
 	return hex.EncodeToString(sources.Sum(nil)), fmt.Sprintf("%x", sha256.Sum256(materials)), nil
 }
 
-// stillMatches preserves bounded-read errors so callers can distinguish an
+// filesStillMatch preserves bounded-read errors so callers can distinguish an
 // oversized dependency from an ordinary concurrent filesystem change.
-func (inputs *groupInputs) stillMatches() error {
+func (inputs *groupInputs) filesStillMatch() error {
 	for _, member := range inputs.members {
 		current, err := readMemberInput(member.candidate)
 		if err != nil {
@@ -831,7 +845,7 @@ func (inputs *groupInputs) stillMatches() error {
 		}
 	}
 	for _, record := range inputs.records {
-		images, err := snapshotImages(record.movie.OutputDir, record.movie.SourcePath)
+		images, err := snapshotImages(record.movie.OutputDir, record.movie.SourcePath, inputs.probeSparseArtwork)
 		if err != nil {
 			return err
 		}
@@ -851,7 +865,14 @@ func (inputs *groupInputs) stillMatches() error {
 			}
 		}
 	}
-	// Detect new or removed CD members, not merely changes to existing paths.
+	return nil
+}
+
+func (inputs *groupInputs) stillMatches() error {
+	if err := inputs.filesStillMatch(); err != nil {
+		return err
+	}
+	// A group that may commit must still detect new or removed CD members here.
 	if len(inputs.members) > 0 && inputs.members[0].candidate.part > 0 {
 		target := inputs.members[0].candidate
 		entries, err := os.ReadDir(filepath.Dir(target.path))
@@ -945,21 +966,7 @@ func buildRecords(lib store.Library, inputs *groupInputs, manualPaths map[string
 		}
 		// Primary artwork is independent of metadata. Match the record rather
 		// than assigning the final sibling's private poster to every movie.
-		for _, image := range inputs.images {
-			if image.Source != record.movie.SourcePath {
-				continue
-			}
-			switch image.Kind {
-			case "poster":
-				record.movie.PosterPath = image.Path
-			case "backdrop":
-				record.movie.BackdropPath = image.Path
-			case "landscape":
-				record.movie.LandscapePath = image.Path
-			case "extra_backdrop":
-				record.movie.ExtraBackdrops = append(record.movie.ExtraBackdrops, image.Path)
-			}
-		}
+		applyArtworkSnapshots(&record.movie, inputs.images)
 		setSource(&record.movie, member.content)
 		if record.movie.Status == "" {
 			record.movie.Status = "pending"
@@ -969,6 +976,25 @@ func buildRecords(lib store.Library, inputs *groupInputs, manualPaths map[string
 		}
 	}
 	return inputs.records, nil
+}
+
+func applyArtworkSnapshots(movie *store.Movie, images []imageSnapshot) {
+	movie.ExtraBackdrops = nil
+	for _, image := range images {
+		if image.Source != movie.SourcePath {
+			continue
+		}
+		switch image.Kind {
+		case "poster":
+			movie.PosterPath = image.Path
+		case "backdrop":
+			movie.BackdropPath = image.Path
+		case "landscape":
+			movie.LandscapePath = image.Path
+		case "extra_backdrop":
+			movie.ExtraBackdrops = append(movie.ExtraBackdrops, image.Path)
+		}
+	}
 }
 
 func readMemberInput(item candidate) (memberInput, error) {

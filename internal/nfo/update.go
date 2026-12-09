@@ -76,30 +76,30 @@ var listTags = []string{"genre", "tag", "studio", "tagline"}
 
 // UpdateScraped 把刮削结果写入 NFO。文件不存在时按新建处理（整体生成）。
 func UpdateScraped(path string, f ScrapeFields) error {
-	_, err := updateScraped(path, f, nil, nil, false)
+	_, _, err := updateScraped(path, f, nil, nil, false)
 	return err
 }
 
 // UpdateScrapedWithAutoMarks 在既有路径锁内合并标签，只撤销 previous 记录的归属。
-// f.Tags 是上游标签，current 是本次程序标记；返回成功保存后的实际归属。
+// f.Tags 是上游标签，current 是本次程序标记；返回实际归属，以及本次是否真的提交文件。
 // 无归属旧标签或上游标签与 current 同名时不认领，锁/补缺失不扩大归属。
-func UpdateScrapedWithAutoMarks(path string, f ScrapeFields, previous, current []string) ([]string, error) {
+func UpdateScrapedWithAutoMarks(path string, f ScrapeFields, previous, current []string) ([]string, bool, error) {
 	return updateScraped(path, f, previous, current, true)
 }
 
-func updateScraped(path string, f ScrapeFields, previous, current []string, mergeMarks bool) ([]string, error) {
+func updateScraped(path string, f ScrapeFields, previous, current []string, mergeMarks bool) ([]string, bool, error) {
 	// 与 SetActorThumb / SaveFileInfo 共用同一把路径锁：整段读-改-写期间独占，
 	// 新建分支走 saveAtomicLocked，复用本函数已持有的路径锁。
 	defer lockNFOPath(path)()
 	raw, err := ReadFile(path)
 	missing := errors.Is(err, os.ErrNotExist)
 	if err != nil && !missing {
-		return nil, err
+		return nil, false, err
 	}
 	text := string(raw)
 	if !missing {
 		if _, err := findClosingMovie(text); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	indent := childIndent(text)
@@ -109,7 +109,7 @@ func updateScraped(path string, f ScrapeFields, previous, current []string, merg
 	if mergeMarks {
 		plan, err := mergeAutoMarkTags(text, previous, f.Tags, current, f.Overwrite, locked["tag"])
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		owned = plan.Owned
 		if !plan.Protected {
@@ -122,9 +122,9 @@ func updateScraped(path string, f ScrapeFields, previous, current []string, merg
 	}
 	if missing {
 		if err := saveAtomicLocked(path, metaFromScrape(f)); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return owned, nil
+		return owned, true, nil
 	}
 	clear := map[string]bool{}
 	if f.ManualEdit {
@@ -194,10 +194,11 @@ func updateScraped(path string, f ScrapeFields, previous, current []string, merg
 	}
 	if text != string(raw) {
 		if err := writeFileAtomic(path, text); err != nil {
-			return nil, err
+			return nil, false, err
 		}
+		return owned, true, nil
 	}
-	return owned, nil
+	return owned, false, nil
 }
 
 // lockedTags 将 Emby canonical 字段锁映射到可更新的 movie 直系标签。

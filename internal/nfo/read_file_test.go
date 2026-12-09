@@ -82,7 +82,7 @@ func TestOversizedNFOReadersAndWriters(t *testing.T) {
 		{"ReadTranslationSnapshot", func() error { _, err := ReadTranslationSnapshot(path); return err }},
 		{"UpdateScraped", func() error { return UpdateScraped(path, ScrapeFields{Title: "new", Overwrite: true}) }},
 		{"UpdateScrapedWithAutoMarks", func() error {
-			owned, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true}, []string{"C"}, []string{"UC"})
+			owned, _, err := UpdateScrapedWithAutoMarks(path, ScrapeFields{Overwrite: true}, []string{"C"}, []string{"UC"})
 			if owned != nil {
 				t.Errorf("failed update returned ownership: %v", owned)
 			}

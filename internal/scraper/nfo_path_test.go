@@ -44,8 +44,8 @@ func TestWriteStackedNFOAndRescan(t *testing.T) {
 	if movie.NFOPath != "" || len(movie.AdditionalParts) != 1 {
 		t.Fatalf("fixture=%+v", movie)
 	}
-	if _, err := writeNFO(movie, nfo.ScrapeFields{Title: "Shared title", Number: "GOPJ-559"}, nil); err != nil {
-		t.Fatal(err)
+	if path, _, err := writeNFO(movie, nfo.ScrapeFields{Title: "Shared title", Number: "GOPJ-559"}, nil); err != nil || path != filepath.Join(dir, "GOPJ-559.nfo") {
+		t.Fatalf("path=%q err=%v", path, err)
 	}
 	shared := filepath.Join(dir, "GOPJ-559.nfo")
 	if _, err := nfo.Read(shared); err != nil {
@@ -74,8 +74,8 @@ func TestWriteNFOKeepsRegisteredPath(t *testing.T) {
 	}
 	movie := store.Movie{SourcePath: filepath.Join(dir, "GOPJ-559-CD1.strm"), NFOPath: legacy,
 		AdditionalParts: []string{filepath.Join(dir, "GOPJ-559-CD2.strm")}}
-	if _, err := writeNFO(movie, nfo.ScrapeFields{Title: "Updated", Overwrite: true}, nil); err != nil {
-		t.Fatal(err)
+	if path, _, err := writeNFO(movie, nfo.ScrapeFields{Title: "Updated", Overwrite: true}, nil); err != nil || path != legacy {
+		t.Fatalf("path=%q err=%v", path, err)
 	}
 	raw, err := os.ReadFile(legacy)
 	if err != nil {
@@ -86,5 +86,18 @@ func TestWriteNFOKeepsRegisteredPath(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "GOPJ-559.nfo")); !os.IsNotExist(err) {
 		t.Fatalf("unexpected migration: %v", err)
+	}
+}
+
+func TestWriteNFOReportsNoCommitWhenLocked(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "GOPJ-559.nfo")
+	original := []byte("<movie><title>Old</title><lockdata>true</lockdata></movie>")
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	movie := store.Movie{SourcePath: filepath.Join(dir, "GOPJ-559.strm"), NFOPath: path}
+	if written, _, err := writeNFO(movie, nfo.ScrapeFields{Title: "Updated", Overwrite: true}, nil); err != nil || written != "" {
+		t.Fatalf("unchanged NFO reported as written: path=%q err=%v", written, err)
 	}
 }

@@ -309,41 +309,52 @@ func (a *App) adminScrapeRun(c *gin.Context) {
 func (a *App) executeScrape(cfg scraper.Config, opts scraper.RunOptions) error {
 	started := time.Now()
 	taskID := a.startTask("scrape")
+	var writes []scanner.ScrapeWrite
+	var nfoPaths []string
 	opts.OnProgress = a.updateScrapeProgress
 	opts.OnItem = func(item scraper.ItemResult) {
-		// 覆盖同名图片后必须显式失效 tag 缓存，否则客户端几分钟内仍拿旧图。
+		// OnItem is serialized and delivered even if the item failed after a write.
 		if len(item.Images) > 0 {
 			a.invalidateImageTag(item.Images...)
+		}
+		if item.NFOPath != "" {
+			nfoPaths = append(nfoPaths, item.NFOPath)
+		}
+		if item.NFOPath != "" || len(item.Images) > 0 {
+			writes = append(writes, scanner.ScrapeWrite{
+				MovieID: item.MovieID, LibraryID: item.LibraryID, SourcePath: item.SourcePath, NFOPath: item.NFOPath,
+			})
 		}
 		if item.Status != scraper.StatusSuccess || item.Reason != "" {
 			a.addScrapeFailure(displayItem(item))
 		}
 	}
-	// NFO 通道只在这段刮削期间持有：收尾的整库扫描会自己重新申请，
-	// 若仍持锁会被 claimNFO 判为「他人占用」而拒绝（互斥是按占用者类型判定的）。
-	// claim/release 必须成对出现在同一函数体内：占用放在 goroutine 内部，
-	// 而不是放在 handler 的 startScrapeTask 里——那样一旦 goroutine 起不来
-	// （panic），nfoOwner 会永久停留在 "scrape"，扫库/探测全部被拒。
 	progress, err := func() (scraper.Progress, error) {
 		if !a.claimNFO("scrape") {
 			return scraper.Progress{}, errScrapeBusy
 		}
 		defer a.releaseNFO("scrape")
-		return scraper.New(cfg, a.db).Run(a.scrapeContext(), opts)
-	}()
-	// 取消或熔断不撤销此前已落盘的成功项，仍须导入这些 NFO。
-	// 扫描不使用已取消的刮削 context。
-	if progress.Success > 0 {
-		if _, scanErr := a.scanLibraries(0, 0, scanner.ScanModeFull, false); scanErr != nil {
+		progress, runErr := scraper.New(cfg, a.db).Run(a.scrapeContext(), opts)
+		if len(writes) == 0 {
+			return progress, runErr
+		}
+		a.invalidateNFOStreams(nfoPaths...)
+		// User cancellation affects the scrape, not already-committed files.
+		// The app context still bounds refresh on shutdown; keep the NFO gate held.
+		slog.Info("批量刮削定向刷新索引开始", "items", len(writes))
+		groups, refreshErr := scanner.RefreshScrapeWrites(a.rootCtx, a.db, writes)
+		slog.Info("批量刮削定向刷新索引完成", "groups", groups, "failed", refreshErr != nil)
+		if refreshErr != nil {
 			a.scrapeTaskMu.Lock()
 			a.scrapeStatus.IndexRefreshFailed = true
 			a.notifyScrapeLocked()
 			a.scrapeTaskMu.Unlock()
-			err = errors.Join(err, errScrapeIndexRefresh)
-			slog.Warn("刮削后整库扫描失败，索引刷新未确认")
+			a.cache.Clear() // An already-indexed image may have changed on disk without a versioned commit.
+			runErr = errors.Join(runErr, errScrapeIndexRefresh)
+			slog.Warn("刮削后定向刷新索引未确认", "error", refreshErr)
 		}
-	}
-	a.cache.Clear()
+		return progress, runErr
+	}()
 	a.finishTask(taskID, err)
 	a.endScrape(err)
 	// 结束日志必须自解释：作用域 + 成败计数 + 耗时 + 失败首因。

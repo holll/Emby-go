@@ -107,7 +107,7 @@ var cdPartPattern = regexp.MustCompile(`(?i)^(.*?)[ ._-]+CD([1-9][0-9]*)$`)
 //   - **不跑 DeleteMissingSources**：单文件重扫不该触发「按磁盘现状删索引」，
 //     否则一次误传路径就能删掉整库索引；
 //   - 只处理该文件所属的分组（CD1/CD2 同组一起重建 AdditionalParts），
-//     批量场景下逐条调用它是 O(n²)，所以批量路径仍走整库 Scan。
+//     批量刮削用独立的定向索引刷新，不调用此入口。
 func RescanOne(s *store.Store, lib store.Library, strmPath string) (Result, error) {
 	return rescanOne(s, lib, strmPath, false)
 }
@@ -134,16 +134,11 @@ func rescanOne(s *store.Store, lib store.Library, strmPath string, nonDestructiv
 	}
 	opts := scanOptions{manualPaths: manualPaths, indexedSources: &result.IndexedSources, nonDestructive: nonDestructive}
 
-	base := strings.TrimSuffix(filepath.Base(strmPath), filepath.Ext(strmPath))
-	candidate := candidate{path: strmPath, info: info, base: base, groupKey: strmPath}
-	if match := cdPartPattern.FindStringSubmatch(base); match != nil {
-		candidate.base = match[1]
-		candidate.part = parsePart(match[2])
-		candidate.groupKey = filepath.Join(filepath.Dir(strmPath), strings.ToLower(match[1]))
-	}
+	item := scanCandidateForPath(strmPath)
+	item.info = info
 
 	paths := make(map[string]struct{})
-	group := collectGroup(candidate)
+	group := collectGroup(item)
 	if err := scanGroup(s, lib, group, opts, &result, paths); err != nil {
 		if errors.Is(err, ErrSourceTooLarge) || errors.Is(err, nfo.ErrTooLarge) || errors.Is(err, regularfile.ErrNotRegular) {
 			result.Skipped += len(group)
@@ -154,6 +149,17 @@ func rescanOne(s *store.Store, lib store.Library, strmPath string, nonDestructiv
 		return result, err
 	}
 	return finishIndexScan(result)
+}
+
+func scanCandidateForPath(path string) candidate {
+	base := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	item := candidate{path: path, base: base, groupKey: path}
+	if match := cdPartPattern.FindStringSubmatch(base); match != nil {
+		item.base = match[1]
+		item.part = parsePart(match[2])
+		item.groupKey = filepath.Join(filepath.Dir(path), strings.ToLower(match[1]))
+	}
+	return item
 }
 
 // Every mutation now commits its own version. A failed read still makes the

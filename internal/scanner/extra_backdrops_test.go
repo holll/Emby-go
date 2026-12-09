@@ -274,7 +274,7 @@ func TestExtraBackdropRemovalInvalidatesInFlightSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, removed := range []string{first, second} {
-		inputs, err := readGroupInputs(lib, source, []candidate{{path: source, info: info}})
+		inputs, err := readGroupInputs(lib, source, []candidate{{path: source, info: info}}, true)
 		if err != nil {
 			t.Fatal(err)
 		}
