@@ -758,8 +758,8 @@ test('低强调与次要文字在固定暗色表面模型上均达到4.5比1', (
   const bg = color('--bg'), panel = over(color('--panel'), bg);
   const surfaces = new Map([
     ['page', bg], ['panel', panel], ['panel-hover', over(color('--surface-hover'), panel)],
-    ['panel-secondary', over(color('--panel-2'), panel)], ['glass-on-page', over(color('--glass'), bg)],
-    ['table-row', over(color('--surface'), panel)], ['fallback-panel', color('#101012')]
+    ['panel-secondary', over(color('--panel-2'), panel)],
+    ['table', color('#101012')], ['table-row-hover', color('#1b1b1e')]
   ]);
   for (const token of ['--dim', '--muted']) {
     for (const [name, background] of surfaces) {
@@ -1022,14 +1022,17 @@ test('真实刮削页两个启动POST晚回不跨导航重启，当前页启动�
 test('刮削整合页三个执行卡和共享进度各自独立，管理员只读进入不启动或保存任务', async () => {
   const env = await scrapePageFixture(async () => ({ running: false }), undefined, { translationRead: async () => ({ running: false }) });
   const markup = env.content.innerHTML;
-  for (const id of ['scrape-run-card', 'avatar-card', 'translation-card', 'scrape-progress', 'scrape-configuration']) {
+  for (const id of ['intake-run-card', 'intake-library', 'intake-scan', 'scrape-run-card', 'avatar-card', 'translation-card', 'scrape-progress', 'scrape-configuration']) {
     assert.equal([...markup.matchAll(new RegExp(`id="${id}"`, 'g'))].length, 1, id);
   }
   assert.match(markup, /scrape-tools-grid[\s\S]*scrape-operation-stack/);
+  const intake = markup.match(/<section[^>]*id="intake-run-card"[\s\S]*?<\/section>/)[0];
+  assert.match(intake, /全部媒体库/); assert.match(intake, /data-page|待处理媒体/); assert.match(intake, /服务端会自动/);
+  assert.match(intake, /id="intake-scan"/); assert.doesNotMatch(intake, /刮削\/run|fetch\(/);
   const scrape = markup.match(/<section[^>]*id="scrape-run-card"[\s\S]*?<\/section>/)[0];
   const avatar = markup.match(/<details[^>]*id="avatar-card"[\s\S]*?<\/details>/)[0];
   assert.match(avatar, /^<details[^>]*id="avatar-card">\s*<summary[^>]*>补演员头像<\/summary>/);
-  const translation = markup.match(/<section[^>]*id="translation-card"[\s\S]*?<\/section>/)[0];
+  const translation = markup.match(/<details[^>]*id="translation-card"[\s\S]*?<\/details>/)[0];
   assert.match(scrape, /id="sc-lib"/); assert.doesNotMatch(scrape, /avatar-library|translate-library|scrape-progress/);
   assert.match(avatar, /<form id="avatar-form"/); assert.match(avatar, /type="submit" id="avatar-start"/);
   assert.match(avatar, /id="avatar-library"/); assert.match(avatar, /id="avatar-limit"/);
@@ -1124,7 +1127,10 @@ test('旧翻译入口和书签归并刮削整合页，导航只有一个入口',
   await box.pageTranslate(); await box.page('translate');
   assert.equal(renders, 2); assert.equal(selected, 'scrape');
   assert.equal([...html.matchAll(/data-page="scrape"/g)].length, 1);
-  assert.doesNotMatch(html, /data-page="translate"/); assert.match(html, /刮削与翻译/);
+  assert.doesNotMatch(html, /data-page="translate"/); assert.match(html, /data-page="scrape"[\s\S]*媒体入库/);
+  assert.ok(html.indexOf('data-page="overview"') < html.indexOf('data-page="scrape"'));
+  assert.ok(html.indexOf('data-page="scrape"') < html.indexOf('data-page="items"'));
+  assert.match(html, /<details class="nav-subgroup">[\s\S]*data-page="scheduled"/);
 });
 
 test('任务中心新增五类执行器中文名称，未知type保留并转义原文，筛选仍按原type匹配', async () => {
@@ -1473,7 +1479,7 @@ function scanFixture(progress = async () => ({ running: false }), post = async (
   }
   const box = sandbox({ AbortController, pageGen: 1, wallGen: 1, content: node('content'),
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
-    location: { hash: '#items' }, document: { querySelector: node, querySelectorAll: () => [] },
+    location: { hash: '#items' }, document: { querySelector: id => id === '#intake-scan' ? null : node(id), querySelectorAll: () => [] },
     pageItems() {}, pages: { fixture: async () => {} }, reloadWall() { reloads++; },
     toast: (...args) => toasts.push(args), stopScrapePolling() {}, stopProbePolling() {},
     cancelProbeHide() {}, setMeta() {}, skeletonPanel: () => 'page shell',
@@ -1777,6 +1783,15 @@ test('防火墙页三块：黑名单复用、登录分页筛选拉黑、播放�
   const body = section('async function pageFirewall()', '// 设置页 = 只读服务设置');
   // 第一块仍是 security.js 的 IP 黑名单，不复制实现。
   assert.match(body, /window\.mountIPBlocklist\(content\.querySelector\('#firewall-blocklist'\)/);
+  // 三块改为横向标签切换，默认黑名单，其余面板隐藏。
+  assert.match(body, /class="firewall-tabs" role="tablist" aria-label="防火墙分区"/);
+  assert.match(body, /id="firewall-tab-blocklist"[^>]*aria-selected="true"[^>]*tabindex="0"/);
+  assert.match(body, /id="firewall-tab-login"[^>]*aria-selected="false"[^>]*tabindex="-1"/);
+  assert.match(body, /id="firewall-panel-login"[^>]*hidden/);
+  assert.match(body, /id="firewall-panel-play"[^>]*hidden/);
+  assert.match(body, /role="tabpanel" aria-labelledby="firewall-tab-blocklist"/);
+  assert.match(body, /event\.key === 'Home' \? firewallTabs\[0\]\.button/);
+  assert.match(body, /event\.key === 'End' \? firewallTabs\.at\(-1\)\.button/);
   // 登录记录：默认 20/页、start+limit+result、ip 精确筛选参与分页。
   assert.match(source, /const FIREWALL_PAGE_SIZE = 20;/);
   assert.match(body, /new URLSearchParams\(\{ start: String\(page \* FIREWALL_PAGE_SIZE\), limit: String\(FIREWALL_PAGE_SIZE\), result: firewallFilters\.result \}\)/);
@@ -1820,13 +1835,15 @@ test('多用户管理 UI 契约：用户管理、媒体库授权与活动记录�
 });
 
 test('媒体库改为封面卡片网格并保留全部管理操作（批次 1110）', () => {
-  const lib = source.slice(source.indexOf('async function pageLibraries()'), source.indexOf('async function pageLibraries()') + 6000);
+  const lib = source.slice(source.indexOf('async function pageLibraries()'), source.indexOf('async function pageLibraries()') + 9000);
   assert.match(lib, /<div class="library-grid">/);
   assert.match(lib, /<article class="library-card">/);
   assert.match(lib, /data-lib-add/);
   assert.match(lib, /data-lib-scan="\$\{esc\(item\.Id\)\}"/);
   assert.match(lib, /data-lib-delete=/);
   assert.match(lib, /data-lib-move="up"/);
+  assert.match(lib, /data-auto-scrape="\$\{esc\(item\.Id\)\}"\$\{item\.auto_scrape_new \? ' checked' : ''\}/);
+  assert.match(lib, /\/auto-scrape/); assert.match(lib, /JSON\.stringify\(\{ enabled \}\)/);
   assert.match(lib, /loading="lazy"/);
   assert.match(lib, /\?maxWidth=480/);
   assert.match(lib, /<h3 class="library-title">/);
@@ -3281,8 +3298,10 @@ test('刮削弹窗在图片之后渲染显式剧照选择：全部 index、esc �
 });
 
 function interactionNode() {
-  return { value: '', disabled: false, hidden: false, innerHTML: '', textContent: '', handlers: {},
+  return { value: '', disabled: false, hidden: false, innerHTML: '', textContent: '', handlers: {}, attrs: {},
     addEventListener(type, fn) { this.handlers[type] = fn; },
+    setAttribute(name, value) { this.attrs[name] = String(value); },
+    getAttribute(name) { return this.attrs[name] ?? null; },
     focus() { this.focused = true; }, querySelectorAll: () => [] };
 }
 
@@ -3309,6 +3328,40 @@ async function firewallInteractionFixture() {
   } });
   return { box, node, requests, notices, step };
 }
+
+test('防火墙横向标签：点击与方向键切换唯一面板并同步 ARIA', async () => {
+  const env = await firewallInteractionFixture();
+  const tab = key => env.node(`#firewall-tab-${key}`), panel = key => env.node(`#firewall-panel-${key}`);
+  tab('blocklist').handlers.click();
+  assert.equal(panel('blocklist').hidden, false);
+  assert.equal(panel('login').hidden, true);
+  assert.equal(panel('play').hidden, true);
+
+  tab('login').handlers.click();
+  assert.equal(panel('blocklist').hidden, true);
+  assert.equal(panel('login').hidden, false);
+  assert.equal(panel('play').hidden, true);
+  assert.equal(tab('login').getAttribute('aria-selected'), 'true');
+  assert.equal(tab('blocklist').getAttribute('aria-selected'), 'false');
+  assert.equal(tab('blocklist').tabIndex, -1);
+  assert.equal(tab('login').tabIndex, 0);
+
+  let prevented = false;
+  tab('login').handlers.keydown({ key: 'ArrowRight', preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(panel('blocklist').hidden, true);
+  assert.equal(panel('play').hidden, false);
+  assert.equal(tab('play').getAttribute('aria-selected'), 'true');
+  assert.equal(tab('play').focused, true);
+
+  tab('play').handlers.keydown({ key: 'Home', preventDefault() {} });
+  assert.equal(panel('blocklist').hidden, false);
+  assert.equal(panel('play').hidden, true);
+  assert.equal(tab('blocklist').focused, true);
+  tab('blocklist').handlers.keydown({ key: 'End', preventDefault() {} });
+  assert.equal(panel('play').hidden, false);
+  assert.equal(tab('play').focused, true);
+});
 
 for (const kind of ['login', 'play']) {
   for (const outcome of ['rows', 'empty', 'error']) {

@@ -48,11 +48,12 @@ const ScanNFONotePrefix = "[NFO 不可读] "
 
 // ScanGroupCommitResult reports the business rows touched by one group commit.
 type ScanGroupCommitResult struct {
-	MovieIDs     map[string]int64
-	Added        int
-	AddedPending int
-	Updated      int
-	Deleted      int
+	MovieIDs           map[string]int64
+	AddedMissingNFOIDs []int64
+	Added              int
+	AddedPending       int
+	Updated            int
+	Deleted            int
 }
 
 // ScanMovieEvidence is the part of a movie row that can prove an unchanged
@@ -286,6 +287,9 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 				result.Added++
 				if entry.Movie.Status == "pending" {
 					result.AddedPending++
+					if !entry.KeepIndexedMetadata && entry.Movie.NFOPath == "" {
+						result.AddedMissingNFOIDs = append(result.AddedMissingNFOIDs, id)
+					}
 				}
 			}
 			result.MovieIDs[entry.Movie.SourcePath] = id

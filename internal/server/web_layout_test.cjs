@@ -34,9 +34,12 @@ test('登录与首次初始化：手机及低高度下表单可滚动、触控�
         submit.scrollIntoView({block:'end'});
         const rect=submit.getBoundingClientRect();
         const root=document.documentElement;
-        return {mode:form.dataset.mode,fits,noOverflow:root.scrollWidth<=root.clientWidth,reachable:rect.top>=0&&rect.bottom<=innerHeight+1};
+        const background=el=>{const style=getComputedStyle(el); return {image:style.backgroundImage,color:style.backgroundColor};};
+        return {mode:form.dataset.mode,fits,noOverflow:root.scrollWidth<=root.clientWidth,reachable:rect.top>=0&&rect.bottom<=innerHeight+1,
+          bodyBackground:background(document.body),authBackground:background(document.querySelector('.auth-root'))};
       })()`);
-      assert.deepEqual(metrics, { mode, fits: true, noOverflow: true, reachable: true }, `${width}x${height}`);
+      assert.deepEqual(metrics, { mode, fits: true, noOverflow: true, reachable: true,
+        bodyBackground: { image: 'none', color: 'rgb(0, 0, 0)' }, authBackground: { image: 'none', color: 'rgb(0, 0, 0)' } }, `${width}x${height}`);
     }
   }
 });
@@ -102,7 +105,7 @@ async function browser(t) {
       else if(p==='/emby/Users/1/Items/1'){
         if(window.__detailDelay)await new Promise(r=>window.__resolveDetail=r);
         if(window.__detailFail)return {ok:false,status:503,json:async()=>({error:'详情暂不可用，请重试'})};
-        data={Id:'1',Name:'长详情验证',Overview:'长简介与文件路径 '.repeat(800),People:[],MediaSources:[],UserData:{}};
+        data={Id:'1',Name:'长详情验证',Overview:'长简介与文件路径 '.repeat(800),People:[],MediaSources:window.__embyMediaSources||[],UserData:{}};
       }
       else if(p.includes('/PlaybackInfo')){data={PlaySessionId:'ps-1',MediaSources:[{Id:'src-1',Container:'mp4',DirectStreamUrl:'/Videos/1/stream?Static=true'}]};}
       else if(p.endsWith('-cover/info'))data={source:window.__coverSource||'representative'};
@@ -123,6 +126,12 @@ async function browser(t) {
         data={movie:{id:1,Title:'长详情验证',Status:'success',Plot:'长简介与文件路径 '.repeat(800)},metatube_id:{saved:'',canonical:'',valid:false},files:window.__detailFiles||[],actors:window.__detailActors||[],backdrops:window.__detailBackdrops||[]};
       }
       else if(p.endsWith('/scan/progress'))data=window.__scanProgress || {running:true,library_name:'测试媒体库',done:42,total:120};
+      else if(p==='/api/admin/tasks/scan'&&window.__intakeScan)data={task_id:window.__intakeScan.task_id,status:'queued'};
+      else if(window.__intakeScan&&p==='/api/admin/tasks/'+window.__intakeScan.task_id)data=window.__intakeScan;
+      else if(p==='/api/admin/libraries/1/auto-scrape'&&options.method==='PUT'){
+        if(window.__rejectAutoScrape)return {ok:false,status:503,json:async()=>({error:'自动刮削设置暂不可写'})};
+        const {enabled}=JSON.parse(options.body);window.__libraryItems[0].auto_scrape_new=enabled;data={library_id:1,enabled};
+      }
       else if(p.endsWith('/diagnostics'))data={generated_at:'2026-11-01T08:00:00Z',app:{version:'overview-fixture',commit:'a'.repeat(40)},store:{path:'/data/'+ 'long-path/'.repeat(16),schema_version:22}};
       else if(p.endsWith('/scrape/settings'))data={metatube_url:'https://metatube.invalid',timeout_seconds:30,concurrency:2,translate:{title:false,summary:false,target_lang:'ZH',api_url:'https://translate.invalid'}};
       else if(p.endsWith('/scrape/candidates'))data={total:12};
@@ -162,8 +171,8 @@ async function browser(t) {
       else if(p.endsWith('/scheduled'))data=window.__scheduledItems?structuredClone(window.__scheduledItems):{items:[{id:1,name:'夜间扫描',type:'scan',cron:'0 3 * * *',params:'{}',enabled:window.__scheduledEnabled??true,config_etag:'fixture'}],types:{scan:'扫描媒体库',reindex:'重建索引',probe:'媒体信息探测',scrape:'内置刮削',scrape_avatars:'演员头像补全',translate:'独立翻译',sprites:'雪碧图生成'}};
       else if(p.endsWith('/dashboard')){
         // Deliberately synthetic layout fixture; real HTTP telemetry is verified by Go/CDP integration.
-        const minutes=Number(new URL(url,'http://fixture').searchParams.get('window')?.replace('m','')||15), now=Date.now();
-        data={instance_id:'layout-fixture',started_at:new Date(now-120000).toISOString(),generated_at:new Date(now).toISOString(),retention_minutes:60,window_minutes:minutes,window_start:new Date(now-minutes*60000).toISOString(),window_end:new Date(now).toISOString(),requests:{total:60,errors_4xx:2,errors_5xx:1,rate_per_second:.5,p50_ms:2,p95_ms:20,p50_overflow:false,p95_overflow:false,sampled_seconds:120},latency:{unit:'ms',method:'histogram_upper_bound',max_finite_ms:60000,scope:'json_control_plane'},runtime:{uptime_seconds:120,goroutines:24,heap_alloc_bytes:8388608,heap_inuse_bytes:10485760,go_sys_bytes:16777216,num_gc:3},media:{available:true,stale:false,success:36,manual:4,pending:2,total:42,libraries:window.__libraryItems?.length||1,updated_at:new Date(now).toISOString()},tasks:{running:0,recent:[{id:1,kind:'scan',status:'success',started_at:new Date(now-10000).toISOString(),ended_at:new Date(now-5000).toISOString()}]},series:Array.from({length:minutes},(_,i)=>({start:new Date(now-(minutes-i-1)*60000).toISOString(),observed:i>=minutes-2,requests:i>=minutes-2?30:null,errors_4xx:i>=minutes-2?1:null,errors_5xx:i>=minutes-2?0:null,p50_ms:i>=minutes-2?2:null,p95_ms:i>=minutes-2?20:null,p50_overflow:false,p95_overflow:false}))};
+        const minutes=Number(new URL(url,'http://fixture').searchParams.get('window')?.replace('m','')||15), now=Date.now(), mode=window.__dashboardSeriesMode, allObserved=mode==='all', isolated=mode==='isolated', observed=i=>!(isolated&&(i===Math.floor(minutes/2)-1||i===Math.floor(minutes/2)+1))&&(isolated||allObserved||i>=minutes-2);
+        data={instance_id:'layout-fixture',started_at:new Date(now-120000).toISOString(),generated_at:new Date(now).toISOString(),retention_minutes:60,window_minutes:minutes,window_start:new Date(now-minutes*60000).toISOString(),window_end:new Date(now).toISOString(),requests:{total:60,errors_4xx:2,errors_5xx:1,rate_per_second:.5,p50_ms:2,p95_ms:20,p50_overflow:false,p95_overflow:false,sampled_seconds:120},latency:{unit:'ms',method:'histogram_upper_bound',max_finite_ms:60000,scope:'json_control_plane'},runtime:{uptime_seconds:120,goroutines:24,heap_alloc_bytes:8388608,heap_inuse_bytes:10485760,go_sys_bytes:16777216,num_gc:3},media:{available:true,stale:false,success:36,manual:4,pending:2,total:42,libraries:window.__libraryItems?.length||1,updated_at:new Date(now).toISOString()},tasks:{running:0,recent:[{id:1,kind:'scan',status:'success',started_at:new Date(now-10000).toISOString(),ended_at:new Date(now-5000).toISOString()}]},series:Array.from({length:minutes},(_,i)=>({start:new Date(now-(minutes-i-1)*60000).toISOString(),observed:observed(i),requests:observed(i)?30:null,errors_4xx:observed(i)?1:null,errors_5xx:observed(i)?0:null,p50_ms:observed(i)?2:null,p95_ms:observed(i)?20:null,p50_overflow:false,p95_overflow:false}))};
       }
       else if(p.endsWith('/security/ip-blocklist')){
         if(options.method==='POST'){const body=JSON.parse(options.body);if(window.__securityFail)return {ok:false,status:409,json:async()=>({error:'<img src=x onerror=alert(1)>'})};__securityRules.push({...body,created_at:'2026-10-29T12:00:00Z',blocked:3});}
@@ -193,7 +202,7 @@ async function browser(t) {
   return { call, evaluate, dir };
 }
 
-test('媒体库：全部扫描不带库 ID，定时扫描快捷入口预选增量扫描', { timeout: 60000 }, async t => {
+test('媒体库：扫描留在列表，管理项移入设置，定时入口预选增量扫描', { timeout: 60000 }, async t => {
   if (!available(t)) return;
   const { evaluate } = await browser(t);
   const scan = await evaluate(`(async()=>{
@@ -201,12 +210,18 @@ test('媒体库：全部扫描不带库 ID，定时扫描快捷入口预选增�
     await page('libraries');
     startScanPolling();
     for(let i=0;i<100&&scanBlocked;i++)await new Promise(r=>setTimeout(r,20));
-    const link=document.querySelector('a[href="?new=scan#scheduled"]');
+    const actions=[...document.querySelectorAll('#content button')].map(b=>b.textContent.trim());
     document.querySelector('[data-lib-scan-all]').click();
     const calls=__calls.filter(c=>c.method==='POST'&&c.url.startsWith('/api/admin/tasks/scan'));
-    return {link:link.getAttribute('href'), paths:calls.map(c=>c.url)};
+    await page('settings');
+    const category=document.querySelector('[data-settings-category="libraries"]');
+    category.click();
+    const panel=document.querySelector('[data-settings-panel="libraries"]');
+    const controls=['[data-auto-scrape]','[data-lib-move]','[data-lib-cover]','[data-lib-cover-preview]','[data-lib-sprites]','[data-lib-delete]','[data-lib-add]'].every(s=>panel.querySelector(s));
+    return {actions, paths:calls.map(c=>c.url), selected:category.getAttribute('aria-pressed'), visible:!panel.hidden,
+      controls, noScan:!panel.querySelector('[data-lib-scan], [data-lib-scan-all]'), link:panel.querySelector('a[href="?new=scan#scheduled"]').getAttribute('href')};
   })()`);
-  assert.deepEqual(scan, {link:'?new=scan#scheduled', paths:['/api/admin/tasks/scan?mode=incremental']});
+  assert.deepEqual(scan, {actions:['全部扫描','扫描'], paths:['/api/admin/tasks/scan?mode=incremental'], selected:'true', visible:true, controls:true, noScan:true, link:'?new=scan#scheduled'});
   const scheduled = await evaluate(`(async()=>{
     history.replaceState(null,'','?new=scan#scheduled'); await page('scheduled');
     return {open:document.querySelector('#scheduled-editor').open, type:document.querySelector('#s-type').value,
@@ -434,6 +449,7 @@ test('总览分区：键盘手动激活，窄屏保留图表与统计窗口', {t
   assert.deepEqual((await state()).visible,['dash-panel-trends']);
   const requestCount=await evaluate(`(async()=>{
     document.querySelector('[data-dash=pause]').click();
+    window.__dashboardSeriesMode='all';
     document.querySelector('[data-window="60"]').click();
     document.querySelector('[data-chart=latency]').click();
     for(let i=0;i<100 && document.querySelectorAll('[data-dash=samples] tr').length!==60;i++) await new Promise(requestAnimationFrame);
@@ -448,6 +464,61 @@ test('总览分区：键盘手动激活，窄屏保留图表与统计窗口', {t
     wide:document.querySelector('[data-dash=wide]').checkVisibility(),requests:__calls.filter(c=>c.url.includes('/dashboard?')).length
   }))()`);
   assert.deepEqual(restored,{window:'true',rows:60,charts:['latency'],chosen:'true',wide:true,requests:requestCount});
+  const tabular=await evaluate(`(()=>{
+    const value=selector=>{const el=document.querySelector(selector); return el?getComputedStyle(el).fontVariantNumeric:'missing';};
+    return {media:value('.dash-media strong'),updated:value('[data-dash=updated]'),mediaUpdated:value('[data-dash=media-updated]'),library:value('.dash-library-list strong'),uptime:value('[data-dash=uptime]')};
+  })()`);
+  assert.deepEqual(tabular,{media:'tabular-nums',updated:'tabular-nums',mediaUpdated:'tabular-nums',library:'tabular-nums',uptime:'tabular-nums'});
+  const markerState=async (width,{isolated=false}={})=>{
+    await call('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<=860});
+    return evaluate(`(async()=>{
+      const root=document.querySelector('#overview-dashboard');
+      root.querySelector('#dash-tab-trends').click();
+      ${isolated?`window.__dashboardSeriesMode='isolated';root.querySelector('[data-dash=refresh]').click();`:''}
+      for(let i=0;i<100;i++){
+        await new Promise(requestAnimationFrame);
+        const visible=[...root.querySelectorAll('.dash-chart')].filter(node=>node.getBoundingClientRect().width>0);
+        const chartsReady=visible.length && visible.every(node=>{const svg=node.querySelector('svg'); return svg && Math.abs(svg.viewBox.baseVal.width-node.getBoundingClientRect().width)<0.01;});
+        if(chartsReady && ${isolated?`root.querySelector('.dash-chart circle.dash-point-isolated')!==null`:'true'}) break;
+      }
+      const charts=[...root.querySelectorAll('.dash-chart')].filter(node=>node.getBoundingClientRect().width>0);
+      const circles=charts.flatMap(node=>[...node.querySelectorAll('circle')]);
+      const visible=circles.filter(circle=>getComputedStyle(circle).display!=='none' && circle.getBoundingClientRect().width>0);
+      const rects=visible.map(circle=>circle.getBoundingClientRect());
+      const overlaps=rects.some((a,i)=>rects.some((b,j)=>j>i && a.right>b.left && a.left<b.right && a.bottom>b.top && a.top<b.bottom));
+      return {window:root.dataset.dashWindow,charts:charts.map(node=>node.dataset.dash),paths:charts.map(node=>node.querySelectorAll('path').length),
+        markers:rects.length,isolatedVisible:visible.filter(circle=>circle.classList.contains('dash-point-isolated')).length,
+        hidden:circles.filter(circle=>getComputedStyle(circle).display==='none').length,overlaps,rows:root.querySelectorAll('[data-dash=samples] tr').length};
+    })()`);
+  };
+  const narrow=await markerState(390);
+  assert.equal(narrow.window,'60');
+  assert.deepEqual(narrow.charts,['latency']);
+  assert.ok(narrow.paths.every(count=>count>0),'390px 60m chart keeps SVG trend lines');
+  assert.equal(narrow.overlaps,false,'390px 60m trend markers do not overlap');
+  assert.ok(narrow.hidden>0,'390px 60m hides dense ordinary markers');
+  assert.equal(narrow.rows,60);
+  const wide=await markerState(1440);
+  assert.equal(wide.window,'60');
+  assert.deepEqual(wide.charts,['traffic','latency']);
+  assert.ok(wide.paths.every(count=>count>0),'wide 60m charts keep SVG trend lines');
+  assert.ok(wide.markers>0,'wide viewport keeps trend markers');
+  assert.equal(wide.overlaps,false,'wide 60m trend markers do not overlap');
+  assert.equal(wide.rows,60);
+  const isolated=await markerState(390,{isolated:true});
+  assert.equal(isolated.window,'60');
+  assert.equal(isolated.isolatedVisible,2,'390px 60m keeps isolated observation markers visible');
+  assert.equal(isolated.overlaps,false,'390px 60m isolated markers do not overlap');
+  assert.equal(isolated.rows,60);
+  const short=await evaluate(`(async()=>{
+    const root=document.querySelector('#overview-dashboard');
+    window.__dashboardSeriesMode='all';
+    root.querySelector('[data-window="15"]').click();
+    for(let i=0;i<100;i++){await new Promise(requestAnimationFrame); if(root.dataset.dashWindow==='15' && root.querySelectorAll('[data-dash=samples] tr').length===15) break;}
+    const circles=[...root.querySelectorAll('.dash-chart')].filter(node=>node.getBoundingClientRect().width>0).flatMap(node=>[...node.querySelectorAll('circle')]);
+    return {window:root.dataset.dashWindow,visible:circles.filter(circle=>getComputedStyle(circle).display!=='none' && circle.getBoundingClientRect().width>0).length,rows:root.querySelectorAll('[data-dash=samples] tr').length};
+  })()`);
+  assert.deepEqual(short,{window:'15',visible:30,rows:15});
   await evaluate(`document.querySelector('#dash-tab-trends').focus()`);
   await key('End','End',35); await key('Enter','Enter',13);
   assert.deepEqual((await state()).visible,['dash-panel-services']);
@@ -603,6 +674,25 @@ test('概览正在播放：会话卡显示用户与进度，点开进详情，�
   assert.equal(card.width, '25%');
   assert.equal(card.poster, true, '有 Primary 标签时显示海报');
   assert.equal(card.item, '1');
+  const archiveRows = () => evaluate(`(()=>{
+    const live=document.querySelector('#dash-panel-live');
+    const [sessions,tasks,activity]=[...live.children].map(node=>node.getBoundingClientRect());
+    const button=document.querySelector('[data-session-item]');
+    return {paired:sessions.top===tasks.top,aligned:sessions.left===activity.left,
+      activityBelow:activity.top>=Math.max(sessions.bottom,tasks.bottom),
+      equalColumns:Math.abs(sessions.width-tasks.width)<1,
+      touchHeight:button.getBoundingClientRect().height,
+      rowFrame:getComputedStyle(button).borderTopWidth,
+      overflow:document.documentElement.scrollWidth>innerWidth};
+  })()`);
+  const desktopRows=await archiveRows();
+  assert.ok(desktopRows.paired && desktopRows.aligned && desktopRows.activityBelow && desktopRows.equalColumns);
+  assert.equal(desktopRows.rowFrame, '0px', '现场共用阅读表面，会话不是独立描边卡片');
+  await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  const mobileRows=await archiveRows();
+  assert.ok(!mobileRows.paired && mobileRows.aligned && mobileRows.activityBelow && !mobileRows.overflow);
+  assert.ok(mobileRows.touchHeight>=44);
+  await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   const opened = await evaluate(`(async()=>{document.querySelector('[data-session-item]').click();await new Promise(r=>setTimeout(r,150));const open=document.querySelector('#detail-overlay').open;document.querySelector('#detail-play').click();await new Promise(r=>setTimeout(r,150));const stacked=document.querySelector('#player-overlay').open&&document.querySelector('#detail-overlay').open;closePlayer();await new Promise(r=>setTimeout(r,80));const drawer=document.querySelector('#detail-overlay').open;closeDetail();return {open,stacked,drawer};})()`);
   assert.equal(opened.open, true, '会话卡可进详情');
   assert.equal(opened.stacked, true, '播放器叠在详情抽屉之上');
@@ -641,7 +731,14 @@ test('侧栏导航：媒体墙只请求一组数据，前进后退恢复筛选',
     await settle();
     const clearFilter=await traverse('back');
     const restoreFilter=await traverse('forward');
-    return {clicked,back,forward,clearFilter,restoreFilter,libraryID,errors:__errors};
+    const navOrder=[...document.querySelectorAll('#nav .nav-item')].slice(0,4).map(item=>item.dataset.page);
+    document.querySelector('#nav [data-page="libraries"]').click();
+    await settle();
+    const libraryPage=()=>({hash:location.hash,visible:!!document.querySelector('.library-grid'),focus:document.activeElement.id,current:document.querySelector('#nav [aria-current="page"]').dataset.page});
+    const openedLibrary=libraryPage();
+    const backFromLibrary=await traverse('back');
+    await traverse('forward');
+    return {clicked,back,forward,clearFilter,restoreFilter,libraryID,navOrder,openedLibrary,backFromLibrary,restoredLibrary:libraryPage(),errors:__errors};
   })()`);
   const defaultWall = {hash:'#items',search:'',wall:true,requests:[['Items','0','24'],['Views']]};
   assert.deepEqual(result.clicked, defaultWall, '一次侧栏点击只请求一组首批数据');
@@ -649,6 +746,11 @@ test('侧栏导航：媒体墙只请求一组数据，前进后退恢复筛选',
   assert.deepEqual(result.forward, defaultWall);
   assert.deepEqual(result.clearFilter, defaultWall);
   assert.deepEqual(result.restoreFilter, {hash:'#items',search:`?library_id=${result.libraryID}`,wall:true,requests:[['Views'],['Items','0','100']]});
+  assert.deepEqual(result.navOrder, ['overview','scrape','items','libraries']);
+  const libraries = {hash:'#libraries',visible:true,focus:'page-title',current:'libraries'};
+  assert.deepEqual(result.openedLibrary, libraries);
+  assert.deepEqual(result.backFromLibrary, result.restoreFilter);
+  assert.deepEqual(result.restoredLibrary, libraries);
   assert.deepEqual(result.errors, []);
 });
 
@@ -711,7 +813,7 @@ test('设置维护入口：默认折叠，保留选中分类，待恢复项直�
   const {call,evaluate} = await browser(t);
   await call('Emulation.setDeviceMetricsOverride', {width:320,height:844,deviceScaleFactor:1,mobile:true});
   const initial = await evaluate(`(async()=>{await page('settings');const group=document.querySelector('.settings-maintenance');group.querySelector('summary').focus();return {open:group.open,visible:[...document.querySelectorAll('[data-settings-category]')].filter(b=>b.checkVisibility()).map(b=>b.dataset.settingsCategory)};})()`);
-  assert.deepEqual(initial, {open:false,visible:['account','users','notifications']});
+  assert.deepEqual(initial, {open:false,visible:['account','users','libraries','notifications']});
   for (const type of ['keyDown','keyUp']) await call('Input.dispatchKeyEvent',{type,key:' ',code:'Space',windowsVirtualKeyCode:32});
   const reopened = await evaluate(`(async()=>{const cache=document.querySelector('[data-settings-category="cache"]');if(!cache.checkVisibility())return false;cache.click();await page('libraries');await page('settings');return document.querySelector('.settings-maintenance').open&&document.querySelector('[data-settings-category="cache"]').getAttribute('aria-pressed')==='true'&&document.documentElement.scrollWidth<=321;})()`);
   assert.equal(reopened, true);
@@ -1129,7 +1231,7 @@ test('媒体墙筛选气泡：显示当前筛选、逐个清除并回到对应�
   assert.equal(await evaluate(`__calls.filter(c=>c.method!=='GET').length`), 0, '清除筛选不产生写请求');
 });
 
-test('资料处理整合：响应分组、范围独立、旧入口兼容与防火墙首卡间距', { timeout: 60000 }, async t => {
+test('资料处理整合：响应分组、范围独立、旧入口兼容与防火墙横向切换', { timeout: 60000 }, async t => {
   if (!available(t)) return;
   const { call, evaluate } = await browser(t);
   await call('Emulation.setEmulatedMedia', { features: [{ name:'prefers-reduced-motion', value:'reduce' }] });
@@ -1144,6 +1246,10 @@ test('资料处理整合：响应分组、范围独立、旧入口兼容与防�
       const avatar=document.querySelector('#avatar-card'), form=document.querySelector('#avatar-form');
       const collapsed=!avatar.open&&!form.checkVisibility();
       avatar.querySelector('summary').click();
+      const translate=document.querySelector('#translation-card'), translateLibrary=document.querySelector('#translate-library');
+      if(translate.open||translateLibrary.checkVisibility())throw Error('独立翻译默认折叠');
+      translate.querySelector('summary').click();
+      if(!translate.open||!translateLibrary.checkVisibility())throw Error('独立翻译表单应可展开');
       if(!collapsed||!avatar.open||!form.checkVisibility())throw Error('头像表单应由折叠入口按需显示');
       document.querySelector('#sc-lib').value='1';document.querySelector('#avatar-library').value='2';document.querySelector('#translate-library').value='3';document.querySelector('#avatar-limit').value='9';document.querySelector('#translate-limit').value='5';
       document.querySelector('#avatar-form').requestSubmit();document.querySelector('[data-translate-start]').click();await new Promise(r=>setTimeout(r,50));
@@ -1153,10 +1259,82 @@ test('资料处理整合：响应分组、范围独立、旧入口兼容与防�
     assert.equal(scopes.scrape,'1'); assert.deepEqual(scopes.avatar,{library_id:2,limit:9});
     assert.equal(scopes.translation.library_id,3);assert.equal(scopes.translation.limit,5);assert.deepEqual(scopes.translation.fields,['title']);
     assert.doesNotMatch(scopes.translateState,/状态未知/);
-    const firewall=await evaluate(`(async()=>{await page('firewall');await new Promise(r=>setTimeout(r,100));const first=document.querySelector('#firewall-blocklist .panel').getBoundingClientRect(),next=document.querySelector('#firewall-login-title').closest('.panel').getBoundingClientRect();return {gap:next.top-first.bottom,scroll:document.documentElement.scrollWidth};})()`);
-    assert.ok(Math.abs(firewall.gap-16)<1,`firewall first-card gap at ${width}: ${firewall.gap}`);assert.ok(firewall.scroll<=width+1);
+    const firewall=await evaluate(`(async()=>{
+      await page('firewall');await new Promise(r=>setTimeout(r,100));
+      const tabs=[...document.querySelectorAll('.firewall-tabs [role=tab]')];
+      const tabTops=new Set(tabs.map(tab=>Math.round(tab.getBoundingClientRect().top)));
+      const visible=()=>({blocklist:document.querySelector('#firewall-panel-blocklist').checkVisibility()&&document.querySelector('#firewall-blocklist .panel').checkVisibility(),login:document.querySelector('#firewall-panel-login').checkVisibility(),play:document.querySelector('#firewall-panel-play').checkVisibility()});
+      const initial=visible();
+      document.querySelector('#firewall-tab-login').click();
+      const login={...visible(),selected:document.querySelector('#firewall-tab-login').getAttribute('aria-selected')};
+      document.querySelector('#firewall-tab-play').click();
+      const play={...visible(),selected:document.querySelector('#firewall-tab-play').getAttribute('aria-selected')};
+      return {tabs:tabs.length,tabRows:tabTops.size,initial,login,play,scroll:document.documentElement.scrollWidth};
+    })()`);
+    assert.equal(firewall.tabs,3);assert.equal(firewall.tabRows,1,`firewall tabs stay on one row at ${width}px`);
+    assert.deepEqual(firewall.initial,{blocklist:true,login:false,play:false});
+    assert.deepEqual(firewall.login,{blocklist:false,login:true,play:false,selected:'true'});
+    assert.deepEqual(firewall.play,{blocklist:false,login:false,play:true,selected:'true'});
+    assert.ok(firewall.scroll<=width+1);
     assert.deepEqual(await evaluate('__errors'),[]);
   }
+});
+
+test('媒体入库只跟踪本次扫描：旧快照不冒充本次，报告未启动原因，开关失败回退', { timeout: 60000 }, async t => {
+  if (!available(t)) return;
+  const { call, evaluate } = await browser(t);
+  await call('Emulation.setDeviceMetricsOverride', { width:390,height:844,deviceScaleFactor:1,mobile:true });
+  const awaitDOM = expression => evaluate(`(async()=>{for(let i=0;i<150;i++){if(${expression})return;await new Promise(r=>setTimeout(r,20));}throw Error('入库界面没有更新');})()`);
+  await evaluate(`(async()=>{
+    stopScanPolling();setScanBusy(false);
+    window.__libraryItems=[{Id:1,Name:'新片库',Path:'/media/new',auto_scrape_new:true}];
+    window.__scanProgress={running:false,task_id:6,finished_at:'old'};
+    window.__scrapeProgress={running:true,kind:'scan_discovery',scan_task_id:6,success:99};
+    window.__intakeScan={task_id:7,status:'running'};
+    await page('scrape');
+  })()`);
+  await awaitDOM(`document.querySelector('#scrape-progress-detail').textContent.includes('来源扫描 #6')`);
+  await evaluate(`(()=>{
+    window.__scrapeProgress={...window.__scrapeProgress,running:false,finished_at:'old'};
+    document.querySelector('#intake-library').value='1';
+    document.querySelector('#intake-scan').click();
+  })()`);
+  await awaitDOM(`__calls.some(c=>c.url==='/api/admin/tasks/7')`);
+  assert.equal(await evaluate(`document.querySelector('#scrape-progress').hidden`), true);
+  assert.equal(await evaluate(`document.querySelector('#intake-scan').disabled`), true);
+  await evaluate(`window.__scrapeProgress={running:true,kind:'scan_discovery',scan_task_id:7,done:1,total:5}`);
+  await awaitDOM(`document.querySelector('#scrape-progress-detail').textContent.includes('#7')`);
+  assert.equal(await evaluate(`document.querySelector('#scrape-cancel').disabled`), false);
+  assert.doesNotMatch(await evaluate(`document.querySelector('#scrape-progress-detail').textContent`), /成功 99/);
+  await evaluate(`(()=>{
+    window.__scrapeProgress={running:false,kind:'scan_discovery',scan_task_id:7,done:5,total:5,success:5,finished_at:'now'};
+    window.__intakeScan={task_id:7,status:'succeeded',finished_at:'now',result:{auto_scrape:{status:'running',candidate_count:5,task_id:17}}};
+  })()`);
+  await awaitDOM(`!document.querySelector('#intake-scan').disabled && document.querySelector('#scrape-progress-detail').textContent.includes('成功 5')`);
+  await evaluate(`(()=>{
+    window.__intakeScan={task_id:8,status:'succeeded',finished_at:'now',result:{auto_scrape:{status:'not_configured',candidate_count:2,error:'没有凭据'}}};
+    document.querySelector('#intake-library').value='';
+    document.querySelector('#intake-scan').click();
+  })()`);
+  await awaitDOM(`!document.querySelector('#intake-scan').disabled && document.querySelector('#scan-progress-detail').textContent.includes('没有凭据')`);
+  const result=await evaluate(`({summary:document.querySelector('#scan-progress-detail').textContent,hidden:document.querySelector('#scrape-progress').hidden,hitHeight:document.querySelector('#intake-scan').getBoundingClientRect().height,overflow:document.documentElement.scrollWidth,posts:__calls.filter(c=>c.method==='POST').map(c=>c.url)})`);
+  assert.match(result.summary,/未启动自动刮削：MetaTube 未配置.*候选 2 条.*没有凭据/);
+  assert.equal(result.hidden,true); assert.ok(result.hitHeight>=44); assert.ok(result.overflow<=391);
+  assert.deepEqual(result.posts,['/api/admin/tasks/scan?library_id=1&mode=incremental','/api/admin/tasks/scan?mode=incremental']);
+  const config = await evaluate(`(async()=>{
+    await page('settings-libraries');
+    const box=document.querySelector('[data-auto-scrape="1"]'),initial=box.checked;
+    window.__rejectAutoScrape=true;box.click();
+    await new Promise(r=>setTimeout(r,50));
+    const failed={checked:box.checked,disabled:box.disabled,error:document.querySelector('.toast.error')?.textContent};
+    window.__rejectAutoScrape=false;box.click();
+    await new Promise(r=>setTimeout(r,50));
+    return {initial,failed,checked:box.checked,bodies:__calls.filter(c=>c.method==='PUT'&&c.url.endsWith('/auto-scrape')).map(c=>JSON.parse(c.body))};
+  })()`);
+  assert.equal(config.initial,true);assert.equal(config.failed.checked,true);assert.equal(config.failed.disabled,false);
+  assert.match(config.failed.error,/自动刮削设置暂不可写/);
+  assert.equal(config.checked,false);assert.deepEqual(config.bodies,[{enabled:false},{enabled:false}]);
+  assert.deepEqual(await evaluate('__errors'),[]);
 });
 
 test('非首页组件按可用宽度切换，媒体墙触控和日志阅读区可用', { timeout: 60000 }, async t => {
@@ -1180,17 +1358,18 @@ test('非首页组件按可用宽度切换，媒体墙触控和日志阅读区�
       const root=document.querySelector('.scrape-layout');root.style.width='${width}px';
       const stack=root.querySelector('.scrape-operation-stack').getBoundingClientRect();
       const translate=root.querySelector('#translation-card').getBoundingClientRect();
-      return {paired:Math.abs(stack.top-translate.top)<1,full:root.querySelector('#scrape-configuration').getBoundingClientRect().width};
+      return {paired:Math.abs(stack.top-translate.top)<1,full:root.querySelector('#scrape-configuration').getBoundingClientRect().width,intake:root.querySelector('#intake-run-card').getBoundingClientRect().width};
     })()`);
     assert.equal(layout.paired, paired);
     assert.equal(layout.full, width);
+    assert.equal(layout.intake, width);
   }
   await evaluate(`window.__taskItems=[{id:1,type:'scan',status:'failed',error:'networkFailure'.repeat(40)}];window.__logRawText='https://example.invalid/'+ 'longLogToken'.repeat(350);`);
   for (const [width, records] of [[1440, 'table-header-group'], [861, 'none'], [320, 'none']]) {
     await viewport(width, width === 320);
     for (const [pageName, selector] of [['tasks', '.task-table thead'], ['firewall', '.audit-table thead']]) {
       await evaluate(`page('${pageName}')`);
-      const display = await evaluate(`(async()=>{for(let i=0;i<100&&!document.querySelector('${selector}');i++)await new Promise(r=>setTimeout(r,20));return getComputedStyle(document.querySelector('${selector}')).display;})()`);
+      const display = await evaluate(`(async()=>{${pageName === 'firewall' ? "document.querySelector('#firewall-tab-login').click();" : ''}for(let i=0;i<100&&!document.querySelector('${selector}');i++)await new Promise(r=>setTimeout(r,20));return getComputedStyle(document.querySelector('${selector}')).display;})()`);
       assert.equal(display, records, `${pageName} at ${width}px`);
     }
   }
@@ -1261,11 +1440,15 @@ test('完整前端：桌面与移动端页面布局、渐进表单和触控导�
             axes:charts.flatMap(chart=>[...chart.querySelectorAll('.dash-axis')].map(n=>parseFloat(getComputedStyle(n).fontSize)*n.getScreenCTM().a)),
             controls:[...r.querySelectorAll('.dash-toolbar button,[data-dash="wide"],.dash-toolbar summary')].filter(b=>b.checkVisibility()).map(b=>b.getBoundingClientRect().height),
             tabRow:tabs.length===4&&tabs.every(tab=>tab.top===tabs[0].top&&tab.height>=44),
-            backgrounds:[...new Set([...r.querySelectorAll('.dash-card')].map(e=>getComputedStyle(e).backgroundColor))],
+            liveBackground:getComputedStyle(r.querySelector('#dash-panel-live')).backgroundColor,
+             liveSectionBackgrounds:[...new Set([...r.querySelectorAll('#dash-panel-live > .dash-card')].map(e=>getComputedStyle(e).backgroundColor))],
+             backgrounds:[...new Set([...r.querySelectorAll('.dash-card:not(#dash-panel-live > .dash-card)')].map(e=>getComputedStyle(e).backgroundColor))],
             scan:r.querySelector('#overview-scan').textContent};})()`);
         assert.equal(metrics.defaultLive,true); assert.equal(metrics.live,'off'); assert.equal(metrics.sample,'20'); assert.equal(metrics.charts,metrics.expectedCharts);
         assert.ok(metrics.axes.length&&metrics.axes.every(size=>size>=11.99),'real CSS axis size '+width+': '+metrics.axes);
         assert.ok(metrics.controls.every(h=>h>=43.99)&&metrics.tabRow,`dashboard touch controls and single tab row at ${width}`);
+        assert.equal(metrics.liveBackground, 'rgb(21, 21, 23)', '现场共用单一实色表面');
+        assert.deepEqual(metrics.liveSectionBackgrounds, ['rgba(0, 0, 0, 0)']);
         assert.deepEqual(metrics.backgrounds, ['rgb(21, 21, 23)']); assert.match(metrics.scan, /测试媒体库 · 42 \/ 120/);
         const switched=await evaluate(`(async()=>{document.querySelector('[data-window="5"]').click();document.querySelector('[data-window="60"]').click();await new Promise(r=>setTimeout(r,40));return {selected:document.querySelector('[data-window="60"]').getAttribute('aria-pressed'),rows:document.querySelectorAll('[data-dash="samples"] tr').length,scroll:document.documentElement.scrollWidth};})()`);
         assert.equal(switched.selected,'true');assert.equal(switched.rows,60);assert.ok(switched.scroll<=width+1);
@@ -1470,7 +1653,7 @@ test('报告回归：预览弹窗、深色选项、雪碧图计划、日志自�
   }
   for(const width of [375,768,1280]){
     await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<860});
-    await evaluate("page('libraries')");
+    await evaluate("page('settings-libraries')");
     const dialog=await evaluate(`(()=>{const b=document.querySelector('[data-lib-sprites]');b.focus();b.click();const d=document.querySelector('#library-sprite-settings');return {open:d.open,focus:d.contains(document.activeElement),scroll:document.documentElement.scrollWidth};})()`);
     assert.equal(dialog.open,true);assert.equal(dialog.focus,true);assert.ok(dialog.scroll<=width+1);
     await shot('preview-dialog-'+width);
@@ -1494,6 +1677,7 @@ test('报告回归：预览弹窗、深色选项、雪碧图计划、日志自�
   const denial=await evaluate(`(async()=>{__securityFail=true;const q=k=>document.querySelector('[data-security="'+k+'"]');q('network').value='127.0.0.1';q('form').requestSubmit();await new Promise(r=>setTimeout(r,40));return {error:q('error').textContent,draft:q('network').value,disabled:q('add').disabled};})()`);
   assert.match(denial.error,/误封/);assert.doesNotMatch(denial.error,/<img/);assert.equal(denial.draft,'127.0.0.1');assert.equal(denial.disabled,false);
   await evaluate("page('firewall')");
+  await evaluate("document.querySelector('#firewall-tab-login').click()");
   const audit=await evaluate(`(async()=>{document.querySelector('#firewall-login-ip').value='203.0.113.5';document.querySelector('#firewall-login-result').value='failed';document.querySelector('#firewall-login-filter').requestSubmit();await new Promise(r=>setTimeout(r,40));return {url:__calls.findLast(c=>c.url.includes('login-events')).url,xss:!!document.querySelector('#content img')};})()`);
   assert.match(audit.url,/ip=203.0.113.5/);assert.match(audit.url,/result=failed/);assert.equal(audit.xss,false);await shot('firewall-filter-1280');
   assert.equal(await evaluate(`document.querySelectorAll('.nav-item[data-page="probe"],.nav-item[data-page="security"],.nav-item[data-page="activity"]').length`),0,'旧诊断/审计导航已移除，登录记录与黑名单统一在防火墙');
@@ -1743,7 +1927,10 @@ test('防火墙与媒体库：窄屏卡片可读、触控目标达标、长标�
     assert.ok(block.sw <= block.cw + 1, `${width}px: 黑名单卡片不溢出（sw ${block.sw}/cw ${block.cw}）`);
     assert.ok(block.tds.every(td => td <= block.cw), `${width}px: 黑名单单元格不超出容器`);
     assert.ok(block.rows.every(display => display === 'block'), `${width}px: 每条规则一张卡`);
-    for (const aria of ['登录记录', '播放记录']) {
+    for (const [key, aria] of [['login', '登录记录'], ['play', '播放记录']]) {
+      await evaluate(`document.querySelector('#firewall-tab-${key}').click()`);
+      m = await measure();
+      assert.equal(m.page, width, `${width}px: ${aria}无横向滚动`);
       const audit = m.wraps.find(w => w.aria === aria);
       assert.ok(audit, `${width}px: ${aria}存在`);
       assert.equal(audit.thead, 'none', `${width}px: ${aria}卡片化`);
@@ -1853,6 +2040,23 @@ test('详情固定外壳：加载关闭、错误重试、长详情关闭、背�
   assert.ok(longFeedback.height<=longFeedback.limit+1); assert.equal(longFeedback.readable,true); assert.equal(longFeedback.close,true);
 });
 
+test('影片详情档案：没有图片时仍紧凑，媒体流表不撑开抽屉', {timeout:60000}, async t => {
+  if (!available(t)) return;
+  const {call,evaluate}=await browser(t);
+  await evaluate(`window.__embyMediaSources=[{Name:'主片',Size:67890,Path:'/media/main.strm',MediaStreams:[{Type:'Video',Codec:'h264',Width:1920,Height:1080},{Type:'Audio',Codec:'aac',Channels:2}]}]`);
+  for (const width of [390,1440]) {
+    await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<700});
+    const room=await evaluate(`(async()=>{
+      await openDetail({Id:'1'});
+      const drawer=document.querySelector('#detail-drawer'), table=drawer.querySelector('.stream-table'), frame=drawer.getBoundingClientRect(), rect=table.getBoundingClientRect();
+      return {art:drawer.querySelector('.detail-hero img')!==null,compact:drawer.querySelector('.detail-hero').offsetHeight<100,
+        rows:table.querySelectorAll('tbody tr').length,fits:drawer.scrollWidth<=drawer.clientWidth+1&&rect.left>=frame.left&&rect.right<=frame.right};
+    })()`);
+    assert.deepEqual(room,{art:false,compact:true,rows:2,fits:true},`${width}px`);
+    await evaluate('closeDetail()');
+  }
+});
+
 test('实心强调控件：详情保存与媒体库添加在各视口及交互状态保持4.5文字对比度', {timeout:60000}, async t => {
   if (!available(t)) return;
   const {call,evaluate}=await browser(t);
@@ -1862,13 +2066,13 @@ test('实心强调控件：详情保存与媒体库添加在各视口及交互�
   for (const viewport of [{width:375,height:812,scale:1},{width:768,height:1024,scale:1},{width:1280,height:900,scale:1},{width:640,height:450,scale:2}]) {
     // 640 CSS px at DPR 2 exercises the layout equivalent of 1280px at 200%, not browser-menu zoom.
     await call('Emulation.setDeviceMetricsOverride',{width:viewport.width,height:viewport.height,deviceScaleFactor:viewport.scale,mobile:false});
-    await evaluate("page('libraries')");
+    await evaluate("page('settings-libraries')");
     for (const selector of ['[data-lib-add]','#detail-edit-save']) {
       if (selector==='#detail-edit-save') await evaluate(`(async()=>{await openMaintenanceDetail({id:1});document.querySelector('.detail-maintenance').open=true;document.querySelector('#detail-edit-toggle').click();})()`);
       const {root}=await call('DOM.getDocument');
       const {nodeId}=await call('DOM.querySelector',{nodeId:root.nodeId,selector});
       assert.ok(nodeId,selector);
-      for (const forcedPseudoClasses of [[],['hover'],['focus','focus-visible'],['hover','active']]) {
+      for (const forcedPseudoClasses of [[],['hover'],['focus','focus-visible'],['active'],['hover','active']]) {
         // Force Chromium's real CSS pseudo states without submitting either form.
         await call('CSS.forcePseudoState',{nodeId,forcedPseudoClasses});
         const colors=await evaluate(`(async()=>{const b=document.querySelector(${JSON.stringify(selector)});b.scrollIntoView({block:'center'});await new Promise(requestAnimationFrame);await Promise.all(b.getAnimations().map(a=>a.finished));const s=getComputedStyle(b),text=getComputedStyle(b.querySelector('span'));return {fg:text.color,bg:s.backgroundColor,backgroundImage:s.backgroundImage,opacity:s.opacity,visible:b.getBoundingClientRect().width>0};})()`);
@@ -2057,7 +2261,7 @@ test('单库封面预览只读，应用和撤销限定当前库，自定义图�
   if (!available(t)) return;
   const {evaluate}=await browser(t);
   const got=await evaluate(`(async()=>{
-    await page('libraries');
+    await page('settings-libraries');
     const trigger=document.querySelector('[data-lib-cover-preview="1"]');
     const pause=()=>new Promise(r=>setTimeout(r,30));
     trigger.click(); await pause();

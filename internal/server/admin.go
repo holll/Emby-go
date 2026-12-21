@@ -47,6 +47,11 @@ func (a *App) adminLibraries(c *gin.Context) {
 		apiError(c, 500, "library preview settings unavailable")
 		return
 	}
+	settings, e := a.db.Settings()
+	if e != nil {
+		apiError(c, 500, "library settings unavailable")
+		return
+	}
 	// 保留 Library 原本的 Id/Name/Path 键名并额外带 count，
 	// 前端既有代码（lib.Id / lib.Name）不受影响。
 	items := make([]gin.H, 0, len(v))
@@ -66,6 +71,7 @@ func (a *App) adminLibraries(c *gin.Context) {
 			"cover":                   cover,
 			"cover_tag":               coverTag,
 			"sprite_interval_seconds": intervals[lib.ID],
+			"auto_scrape_new":         settingBool(settings, libraryAutoScrapeSettingKey(lib.ID), false),
 		})
 	}
 	c.JSON(200, gin.H{"items": items, "total": len(items)})
@@ -436,6 +442,10 @@ func scanMarkerQuery(c *gin.Context) (scanRootMarker, bool) {
 // scanLibraries 扫描指定媒体库（libraryID=0 表示全部）。扫描即重建：
 // 逐文件 upsert，收尾按磁盘现状删除失效索引行，再清缓存。
 func (a *App) scanLibraries(libraryID, taskID int64, mode scanner.ScanMode, allowEmptyRemoval bool, markers ...scanRootMarker) (scanner.Result, error) {
+	return a.scanLibrariesWithDiscovery(libraryID, taskID, mode, allowEmptyRemoval, false, markers...)
+}
+
+func (a *App) scanLibrariesWithDiscovery(libraryID, taskID int64, mode scanner.ScanMode, allowEmptyRemoval, discovery bool, markers ...scanRootMarker) (scanner.Result, error) {
 	marker := scanRootMarker{}
 	if len(markers) > 0 {
 		marker = markers[0]
@@ -461,16 +471,20 @@ func (a *App) scanLibraries(libraryID, taskID int64, mode scanner.ScanMode, allo
 	// nfoOwner 会永久停留在 "scan"，此后探测/刮削全部被拒（需要重启才能恢复）。
 	result := scanner.Result{Mode: string(mode)}
 	var scanErr error
+	scanEnded := false
 	defer func() {
-		a.scanMu.Lock()
-		a.scanStatus.LibraryResults = result.LibraryResults
-		a.scanMu.Unlock()
-		a.endScan(scanErr)
+		if !scanEnded {
+			a.scanMu.Lock()
+			a.scanStatus.LibraryResults = result.LibraryResults
+			a.scanMu.Unlock()
+			a.endScan(scanErr)
+		}
 	}()
 	result.LibraryResults = make([]scanner.LibraryResult, len(selected))
 	for index, library := range selected {
 		result.LibraryResults[index] = scanner.LibraryResult{LibraryID: library.ID, LibraryItemID: externalLibraryID(library.ID), Name: library.Name, CleanupReason: "not_attempted"}
 	}
+	newMovies := make(map[int64][]int64)
 	for index, library := range selected {
 		a.setScanLibrary(index+1, library)
 		slog.Info("正在扫描媒体库", "library_id", library.ID, "name", library.Name, "path", library.Path)
@@ -486,6 +500,9 @@ func (a *App) scanLibraries(libraryID, taskID int64, mode scanner.ScanMode, allo
 		entry.Added, entry.AddedPending = current.Added, current.AddedPending
 		entry.Updated, entry.Deleted = current.Updated, current.Deleted
 		entry.UpdateReasons = current.UpdateReasons
+		if discovery && len(current.AddedMissingNFOIDs) != 0 {
+			newMovies[library.ID] = current.AddedMissingNFOIDs
+		}
 		entry.CleanupPerformed = current.CleanupPerformed
 		switch {
 		case current.CleanupPerformed:
@@ -514,9 +531,18 @@ func (a *App) scanLibraries(libraryID, taskID int64, mode scanner.ScanMode, allo
 	if result.IndexChanged {
 		a.cache.Clear()
 	}
-	// 索引确实变了才轮到自动补封面：没变化时成员与海报都没动，重跑只会
-	// 逐个合集判 up to date。两个开关默认开，显式关掉时这里什么都不做。
-	if scanErr == nil && result.IndexChanged {
+	var runDiscovery func()
+	if len(newMovies) > 0 {
+		result.AutoScrape, runDiscovery = a.prepareScanDiscovery(taskID, newMovies, scanErr == nil && result.IndexChanged)
+	}
+	a.scanMu.Lock()
+	a.scanStatus.LibraryResults = result.LibraryResults
+	a.scanMu.Unlock()
+	a.endScan(scanErr)
+	scanEnded = true
+	if runDiscovery != nil {
+		runDiscovery()
+	} else if scanErr == nil && result.IndexChanged {
 		a.maybeAutoCovers()
 	}
 	return result, scanErr
@@ -548,7 +574,7 @@ func (a *App) adminScan(c *gin.Context) {
 		return
 	}
 	taskID := a.startTask("scan")
-	result, err := a.scanLibraries(libraryID, taskID, mode, allowEmpty, marker)
+	result, err := a.scanLibrariesWithDiscovery(libraryID, taskID, mode, allowEmpty, true, marker)
 	a.finishTask(taskID, err)
 	if err != nil {
 		if errors.Is(err, errScanBusy) {

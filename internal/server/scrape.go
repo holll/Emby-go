@@ -32,7 +32,8 @@ import (
 // scrapeStatus 刮削任务的进度快照，供管理端轮询。
 type scrapeStatus struct {
 	Running            bool     `json:"running"`
-	Kind               string   `json:"kind"` // scrape / scrape_avatars
+	Kind               string   `json:"kind"` // scrape / scrape_avatars / scan_discovery
+	ScanTaskID         int64    `json:"scan_task_id,omitempty"`
 	Total              int      `json:"total"`
 	Done               int      `json:"done"`
 	Success            int      `json:"success"`
@@ -123,6 +124,10 @@ func (a *App) nfoBusyOwner() string {
 // 关停窗口内返回 errServerShuttingDown：rootCtx 门在已持有的 scrapeTaskMu 内判断，
 // 保证「不会被 workerWG.Wait 覆盖的登记」发生在 Wait 之前。
 func (a *App) beginScrape(kind string, total int) error {
+	return a.beginScrapeForScan(kind, total, 0)
+}
+
+func (a *App) beginScrapeForScan(kind string, total int, scanTaskID int64) error {
 	a.scrapeTaskMu.Lock()
 	defer a.scrapeTaskMu.Unlock()
 	if a.rootCtx.Err() != nil {
@@ -131,9 +136,16 @@ func (a *App) beginScrape(kind string, total int) error {
 	if a.scrapeStatus.Running {
 		return errScrapeBusy
 	}
+	if scanTaskID != 0 {
+		// Transfer the existing exclusive gate before publishing runnable scrape state.
+		// The scan has finished disk/database work but still owns the gate here.
+		a.nfoGate.Lock()
+		a.nfoOwner = "scrape"
+		a.nfoGate.Unlock()
+	}
 	ctx, cancel := context.WithCancel(a.rootCtx)
 	a.scrapeCtx, a.scrapeCancel = ctx, cancel
-	a.scrapeStatus = scrapeStatus{Running: true, Kind: kind, Total: total, StartedAt: time.Now().UTC().Format(time.RFC3339)}
+	a.scrapeStatus = scrapeStatus{Running: true, Kind: kind, ScanTaskID: scanTaskID, Total: total, StartedAt: time.Now().UTC().Format(time.RFC3339)}
 	a.notifyScrapeLocked()
 	return nil
 }
@@ -307,8 +319,11 @@ func (a *App) adminScrapeRun(c *gin.Context) {
 // executeScrape 同步跑完一批刮削并完成全部收尾（调用方负责起 goroutine）。
 // 同步形态是为了让计划任务能据此判定重叠与成败。
 func (a *App) executeScrape(cfg scraper.Config, opts scraper.RunOptions) error {
+	return a.executeScrapeTask(cfg, opts, a.startTask("scrape"), false)
+}
+
+func (a *App) executeScrapeTask(cfg scraper.Config, opts scraper.RunOptions, taskID int64, holdsNFO bool) error {
 	started := time.Now()
-	taskID := a.startTask("scrape")
 	var writes []scanner.ScrapeWrite
 	var nfoPaths []string
 	opts.OnProgress = a.updateScrapeProgress
@@ -330,7 +345,7 @@ func (a *App) executeScrape(cfg scraper.Config, opts scraper.RunOptions) error {
 		}
 	}
 	progress, err := func() (scraper.Progress, error) {
-		if !a.claimNFO("scrape") {
+		if !holdsNFO && !a.claimNFO("scrape") {
 			return scraper.Progress{}, errScrapeBusy
 		}
 		defer a.releaseNFO("scrape")
@@ -355,6 +370,9 @@ func (a *App) executeScrape(cfg scraper.Config, opts scraper.RunOptions) error {
 		}
 		return progress, runErr
 	}()
+	if len(opts.MovieIDs) > 0 && progress.Failed > 0 && err == nil {
+		err = fmt.Errorf("自动刮削部分影片失败：%d/%d", progress.Failed, progress.Total)
+	}
 	a.finishTask(taskID, err)
 	a.endScrape(err)
 	// 结束日志必须自解释：作用域 + 成败计数 + 耗时 + 失败首因。

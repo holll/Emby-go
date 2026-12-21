@@ -299,7 +299,7 @@ func (a *App) adminSubmitScan(c *gin.Context) {
 
 func (a *App) runAsyncScan(id, libraryID int64, mode scanner.ScanMode, allowEmpty bool, markers ...scanRootMarker) {
 	a.setScanTaskRunning(id)
-	result, err := a.scanLibraries(libraryID, id, mode, allowEmpty, markers...)
+	result, err := a.scanLibrariesWithDiscovery(libraryID, id, mode, allowEmpty, true, markers...)
 	switch {
 	case err == nil:
 		a.finishTask(id, nil)

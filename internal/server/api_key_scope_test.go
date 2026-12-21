@@ -13,6 +13,11 @@ func TestAPIKeyScopePathBoundaries(t *testing.T) {
 			t.Errorf("non-Emby path allowed: %s", path)
 		}
 	}
+	for _, path := range []string{"/embywebsocket", "/emby/embywebsocket"} {
+		if !apiKeyScopeAllows(path) {
+			t.Errorf("Emby WebSocket path denied: %s", path)
+		}
+	}
 }
 
 // API 密钥只用于 Emby 兼容接口：管理面与普通 Web API 一律 403 API_KEY_SCOPE，

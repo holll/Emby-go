@@ -76,7 +76,7 @@ var listTags = []string{"genre", "tag", "studio", "tagline"}
 
 // UpdateScraped 把刮削结果写入 NFO。文件不存在时按新建处理（整体生成）。
 func UpdateScraped(path string, f ScrapeFields) error {
-	_, _, err := updateScraped(path, f, nil, nil, false)
+	_, _, err := updateScraped(path, f, nil, nil, false, false)
 	return err
 }
 
@@ -84,10 +84,15 @@ func UpdateScraped(path string, f ScrapeFields) error {
 // f.Tags 是上游标签，current 是本次程序标记；返回实际归属，以及本次是否真的提交文件。
 // 无归属旧标签或上游标签与 current 同名时不认领，锁/补缺失不扩大归属。
 func UpdateScrapedWithAutoMarks(path string, f ScrapeFields, previous, current []string) ([]string, bool, error) {
-	return updateScraped(path, f, previous, current, true)
+	return updateScraped(path, f, previous, current, true, false)
 }
 
-func updateScraped(path string, f ScrapeFields, previous, current []string, mergeMarks bool) ([]string, bool, error) {
+// UpdateScrapedCreateOnlyWithAutoMarks atomically creates a missing NFO without replacing a file that appeared concurrently.
+func UpdateScrapedCreateOnlyWithAutoMarks(path string, f ScrapeFields, previous, current []string) ([]string, bool, error) {
+	return updateScraped(path, f, previous, current, true, true)
+}
+
+func updateScraped(path string, f ScrapeFields, previous, current []string, mergeMarks, createOnly bool) ([]string, bool, error) {
 	// 与 SetActorThumb / SaveFileInfo 共用同一把路径锁：整段读-改-写期间独占，
 	// 新建分支走 saveAtomicLocked，复用本函数已持有的路径锁。
 	defer lockNFOPath(path)()
@@ -95,6 +100,9 @@ func updateScraped(path string, f ScrapeFields, previous, current []string, merg
 	missing := errors.Is(err, os.ErrNotExist)
 	if err != nil && !missing {
 		return nil, false, err
+	}
+	if createOnly && !missing {
+		return nil, false, nil
 	}
 	text := string(raw)
 	if !missing {
@@ -121,7 +129,12 @@ func updateScraped(path string, f ScrapeFields, previous, current []string, merg
 		}
 	}
 	if missing {
-		if err := saveAtomicLocked(path, metaFromScrape(f)); err != nil {
+		if createOnly {
+			written, err := saveAtomicLockedCreateOnly(path, metaFromScrape(f))
+			if err != nil || !written {
+				return nil, written, err
+			}
+		} else if err := saveAtomicLocked(path, metaFromScrape(f)); err != nil {
 			return nil, false, err
 		}
 		return owned, true, nil

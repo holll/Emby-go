@@ -162,7 +162,7 @@ const META = {
   logs: { title: '运行日志', crumb: 'Archive / Logs' },
   scheduled: { title: '计划任务', crumb: 'Archive / Scheduled' },
   tasks: { title: '任务中心', crumb: 'Archive / Tasks' },
-  scrape: { title: '刮削与翻译', crumb: 'Archive / Scrape' },
+  scrape: { title: '媒体入库', crumb: 'Archive / Intake' },
   translate: { title: '独立翻译', crumb: 'Archive / Translate' }
 };
 
@@ -175,6 +175,8 @@ function setMeta(name) {
     if (btn.dataset.page === name) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   });
+  const scheduled = document.querySelector('.nav-subgroup');
+  if (scheduled) scheduled.open = name === 'scheduled' || scheduled.open;
 }
 
 // 异步保存只刷新提交所属的导航，不能把用户拉回已经离开的页面。
@@ -380,19 +382,25 @@ async function pageLibraries() {
   const current = () => gen === pageGen && requestGen === libraryPageGen && token === identity && localStorage.getItem('emby_token') === identity;
   const data = await api('/libraries');
   if (!current()) return; // 导航、重读或身份变化后，不接入迟到结果。
+  renderLibraries(content, data, false);
+}
+
+function renderLibraries(host, data, manage) {
+  const gen = pageGen, identity = token;
+  const current = () => gen === pageGen && host.isConnected && token === identity && localStorage.getItem('emby_token') === identity;
   const items = data.items || [];
   const total = data.total ?? items.length;
-  content.innerHTML = `
+  host.innerHTML = `
     <section class="panel">
       <div class="panel-head library-toolbar">
         <div>
-          <h2>媒体库</h2>
-          <span class="hint" style="margin:0">共 ${esc(total)} 个 · 顺序即 Emby 客户端里的库顺序</span>
+          <h2>${manage ? '媒体库管理' : '媒体库'}</h2>
+          <span class="hint" style="margin:0">共 ${esc(total)} 个${manage ? ' · 顺序即 Emby 客户端里的库顺序' : ''}</span>
         </div>
         <div class="panel-actions">
-          <button type="button" class="btn" data-lib-scan-all${items.length ? '' : ' disabled'}>${icon('refresh')}<span>全部扫描</span></button>
-          <a class="btn" href="?new=scan#scheduled">设置定时扫描</a>
-          <button type="button" class="btn btn-accent" data-lib-add>${icon('plus')}<span>添加媒体库</span></button>
+          ${manage ? `<a class="btn" href="?new=scan#scheduled">设置定时扫描</a>
+          <button type="button" class="btn btn-accent" data-lib-add>${icon('plus')}<span>添加媒体库</span></button>`
+          : `<button type="button" class="btn" data-lib-scan-all${items.length ? '' : ' disabled'}>${icon('refresh')}<span>全部扫描</span></button>`}
         </div>
       </div>
       ${items.length ? `<div class="library-grid">${items.map((item, index) => `<article class="library-card">
@@ -402,10 +410,11 @@ async function pageLibraries() {
         <div class="library-card-body">
           <h3 class="library-title">${esc(item.Name)}</h3>
           <p class="library-meta"><span class="library-count">${esc(item.count ?? 0)} 部影片</span><span class="library-id mono">ID ${esc(item.Id)}</span></p>
-          <p class="library-path mono" title="${esc(item.Path)}">${esc(item.Path)}</p>
+          ${manage ? `<p class="library-path mono" title="${esc(item.Path)}">${esc(item.Path)}</p>
+          <label class="library-auto-scrape"><input type="checkbox" data-auto-scrape="${esc(item.Id)}"${item.auto_scrape_new ? ' checked' : ''}> 发现新媒体后自动刮削</label>` : ''}
         </div>
         <div class="library-card-actions">
-          <div class="lib-order">
+          ${manage ? `<div class="lib-order">
             <button class="icon-btn" data-lib-move="up" data-lib="${esc(item.Id)}" title="上移" aria-label="上移「${esc(item.Name)}」"${index === 0 ? ' disabled' : ''}>${icon('arrow-up')}</button>
             <button class="icon-btn" data-lib-move="down" data-lib="${esc(item.Id)}" title="下移" aria-label="下移「${esc(item.Name)}」"${index === items.length - 1 ? ' disabled' : ''}>${icon('arrow-down')}</button>
           </div>
@@ -413,16 +422,17 @@ async function pageLibraries() {
             <button class="btn btn-sm" data-lib-cover="${esc(item.Id)}" title="上传封面图片">${icon('image')}<span>封面</span></button>
             <button type="button" class="btn btn-sm" data-lib-cover-preview="${esc(item.Id)}">封面管理</button>
             ${item.cover ? `<button class="btn btn-sm" data-lib-cover-clear="${esc(item.Id)}" title="移除封面（回退自动封面）">${icon('x')}<span>移除封面</span></button>` : ''}
-            ${me?.is_admin ? `<button type="button" class="btn btn-sm library-sprite-open" data-lib-sprites="${esc(item.Id)}" aria-haspopup="dialog" aria-controls="library-sprite-settings">预览设置</button>` : ''}
-            <button class="btn btn-sm" data-lib-scan="${esc(item.Id)}" title="仅扫描该媒体库">${icon('refresh')}<span>扫描</span></button>
+            <button type="button" class="btn btn-sm library-sprite-open" data-lib-sprites="${esc(item.Id)}" aria-haspopup="dialog" aria-controls="library-sprite-settings">预览设置</button>
           </div>
           <div class="library-actions library-danger">
             <button class="btn btn-sm btn-danger" data-lib-delete="${esc(item.Id)}" title="删除媒体库索引（不删文件）">${icon('trash')}<span>删除索引</span></button>
-          </div>
+          </div>` : `<div class="library-actions">
+            <button type="button" class="btn btn-sm" data-lib-scan="${esc(item.Id)}" title="仅扫描该媒体库">${icon('refresh')}<span>扫描</span></button>
+          </div>`}
         </div>
-      </article>`).join('')}</div>` : empty('还没有媒体库', '先在下方登记一个存放 .strm 的目录。')}
-      <dialog id="library-sprite-settings" class="library-sprite-dialog" aria-label="媒体库视频预览设置"><div class="library-sprite-dialog-head"><h2>视频预览设置</h2><button type="button" class="btn" data-library-sprite-close aria-label="关闭视频预览设置">关闭</button></div><div data-library-sprite-body></div></dialog>
+      </article>`).join('')}</div>` : empty('还没有媒体库', manage ? '先在下方登记一个存放 .strm 的目录。' : '请在「设置 → 媒体库」添加媒体库。')}
     </section>
+    ${manage ? `<dialog id="library-sprite-settings" class="library-sprite-dialog" aria-labelledby="library-sprite-heading"><div class="library-sprite-dialog-head"><h2 id="library-sprite-heading">视频预览设置</h2><button type="button" class="btn" data-library-sprite-close aria-label="关闭视频预览设置">关闭</button></div><div data-library-sprite-body></div></dialog>
     <section class="panel" id="library-add-panel">
       <h2>添加媒体库</h2>
       <form id="library-form" class="field-grid">
@@ -431,64 +441,83 @@ async function pageLibraries() {
         <div class="form-foot" style="grid-column:1/-1"><button class="btn btn-accent">${icon('plus')}<span>添加</span></button></div>
       </form>
     </section>
-    <input type="file" id="lib-cover-file" accept="image/*" hidden>`;
-  const spriteSettings = document.querySelector('#library-sprite-settings');
-  document.querySelectorAll('[data-lib-sprites]').forEach(button => button.addEventListener('click', () => {
+    <input type="file" id="lib-cover-file" accept="image/*" hidden>` : ''}`;
+  if (!manage) {
+    host.querySelector('[data-lib-scan-all]').addEventListener('click', () => runScan());
+    host.querySelectorAll('[data-lib-scan]').forEach(button => button.addEventListener('click', () => runScan(button.dataset.libScan)));
+    return;
+  }
+  const refresh = () => { if (current()) return refreshPage(pageSettings, gen); };
+  const spriteSettings = host.querySelector('#library-sprite-settings');
+  host.querySelectorAll('[data-lib-sprites]').forEach(button => button.addEventListener('click', () => {
     if (!current() || !me?.is_admin) return;
     stopLibrarySprites();
     const library = items.find(item => String(item.Id) === button.dataset.libSprites);
     if (!library) return;
-    const host = spriteSettings.querySelector('[data-library-sprite-body]');
+    const spriteBody = spriteSettings.querySelector('[data-library-sprite-body]');
     const close = () => stopLibrarySprites();
     const cancel = event => { event.preventDefault(); close(); };
     const closeButton = spriteSettings.querySelector('[data-library-sprite-close]');
     spriteSettings.addEventListener('cancel', cancel);
     closeButton.addEventListener('click', close);
-    const dispose = typeof mountLibrarySprites === 'function' ? mountLibrarySprites(host, { library, apiRequest: api,
-      isCurrent: () => current() && spriteSettings.open && document.querySelector('#library-sprite-settings') === spriteSettings,
+    const dispose = typeof mountLibrarySprites === 'function' ? mountLibrarySprites(spriteBody, { library, apiRequest: api,
+      isCurrent: () => current() && spriteSettings.open && host.querySelector('#library-sprite-settings') === spriteSettings,
       onSaved: value => { if (current()) library.sprite_interval_seconds = value; }
     }) : () => {};
-    if (typeof mountLibrarySprites !== 'function') host.textContent = '视频预览设置资源未加载，请刷新页面重试。';
+    if (typeof mountLibrarySprites !== 'function') spriteBody.textContent = '视频预览设置资源未加载，请刷新页面重试。';
     librarySpritesStop = () => {
       dispose(); spriteSettings.removeEventListener('cancel', cancel); closeButton.removeEventListener('click', close);
       if (spriteSettings.open) spriteSettings.close();
-      host.innerHTML = '';
+      spriteBody.innerHTML = '';
       if (button.isConnected && current()) button.focus({ preventScroll: true });
     };
     spriteSettings.showModal();
     closeButton.focus({ preventScroll: true });
   }));
-  document.querySelector('[data-lib-add]')?.addEventListener('click', () => {
-    const panel = document.querySelector('#library-add-panel');
+  host.querySelector('[data-lib-add]')?.addEventListener('click', () => {
+    const panel = host.querySelector('#library-add-panel');
     panel?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    document.querySelector('#lib-name')?.focus({ preventScroll: true });
+    host.querySelector('#lib-name')?.focus({ preventScroll: true });
   });
-  document.querySelector('#library-form').addEventListener('submit', async event => {
+  host.querySelector('#library-form').addEventListener('submit', async event => {
     event.preventDefault();
     const body = Object.fromEntries(new FormData(event.target));
     try {
       const lib = await api('/libraries', { method: 'POST', body: JSON.stringify(body) });
       toast(`已添加媒体库「${lib.Name}」`);
-      refreshPage(pageLibraries, gen);
+      refresh();
     } catch (e) { toast(e.message, 'error'); }
   });
-  document.querySelector('[data-lib-scan-all]')?.addEventListener('click', () => runScan());
-  document.querySelectorAll('[data-lib-scan]').forEach(button => button.addEventListener('click', () => runScan(button.dataset.libScan)));
-  document.querySelectorAll('[data-lib-move]').forEach(button => button.addEventListener('click', async () => {
+  host.querySelectorAll('[data-auto-scrape]').forEach(input => input.addEventListener('change', async () => {
+    const enabled = input.checked;
+    input.disabled = true;
+    try {
+      await api(`/libraries/${encodeURIComponent(input.dataset.autoScrape)}/auto-scrape`, {
+        method: 'PUT', body: JSON.stringify({ enabled })
+      });
+      if (current()) toast(enabled ? '已开启该库新媒体自动刮削' : '已关闭该库新媒体自动刮削');
+    } catch (error) {
+      input.checked = !enabled;
+      if (current()) toast(error.message, 'error');
+    } finally {
+      input.disabled = false;
+    }
+  }));
+  host.querySelectorAll('[data-lib-move]').forEach(button => button.addEventListener('click', async () => {
     button.disabled = true;
     try {
       await api('/libraries/' + button.dataset.lib + '/move', { method: 'POST', body: JSON.stringify({ direction: button.dataset.libMove }) });
-      refreshPage(pageLibraries, gen);
+      refresh();
     } catch (e) { toast(e.message, 'error'); button.disabled = false; }
   }));
   // 上传封面：所有「封面」按钮共用同一个隐藏 file input，先记住目标库再打开选择器。
-  document.querySelectorAll('[data-lib-cover-preview]').forEach(button => button.addEventListener('click', () => {
+  host.querySelectorAll('[data-lib-cover-preview]').forEach(button => button.addEventListener('click', () => {
     const item = items.find(library => String(library.Id) === button.dataset.libCoverPreview);
-    void openCoverDialog({ name: item.Name, library: item.Id, refresh: () => refreshPage(pageLibraries, gen) });
+    void openCoverDialog({ name: item.Name, library: item.Id, refresh });
   }));
-  const coverInput = document.querySelector('#lib-cover-file');
+  const coverInput = host.querySelector('#lib-cover-file');
   let coverTarget = null;
-  document.querySelectorAll('[data-lib-cover]').forEach(button => button.addEventListener('click', () => {
+  host.querySelectorAll('[data-lib-cover]').forEach(button => button.addEventListener('click', () => {
     coverTarget = button.dataset.libCover;
     coverInput.value = '';
     coverInput.click();
@@ -501,17 +530,17 @@ async function pageLibraries() {
     try {
       await api('/libraries/' + coverTarget + '/cover', { method: 'POST', body: form });
       toast('封面已更新', 'ok');
-      refreshPage(pageLibraries, gen);
+      refresh();
     } catch (e) { toast(e.message, 'error'); }
   });
-  document.querySelectorAll('[data-lib-cover-clear]').forEach(button => button.addEventListener('click', async () => {
+  host.querySelectorAll('[data-lib-cover-clear]').forEach(button => button.addEventListener('click', async () => {
     if (!confirm('移除上传的封面？将回退到目录自带图或影片代表图。')) return;
-    try { await api('/libraries/' + button.dataset.libCoverClear + '/cover', { method: 'DELETE' }); toast('封面已移除', 'ok'); refreshPage(pageLibraries, gen); }
+    try { await api('/libraries/' + button.dataset.libCoverClear + '/cover', { method: 'DELETE' }); toast('封面已移除', 'ok'); refresh(); }
     catch (e) { toast(e.message, 'error'); }
   }));
-  document.querySelectorAll('[data-lib-delete]').forEach(button => button.addEventListener('click', async () => {
+  host.querySelectorAll('[data-lib-delete]').forEach(button => button.addEventListener('click', async () => {
     if (!confirm('删除该媒体库及其影片索引？不会删除磁盘文件，但该库影片的播放进度/收藏会一并清除。')) return;
-    try { await api('/libraries/' + button.dataset.libDelete, { method: 'DELETE' }); toast('媒体库已删除', 'ok'); refreshPage(pageLibraries, gen); }
+    try { await api('/libraries/' + button.dataset.libDelete, { method: 'DELETE' }); toast('媒体库已删除', 'ok'); refresh(); }
     catch (e) { toast(e.message, 'error'); }
   }));
 }
@@ -632,7 +661,7 @@ function wallCard(item, layout = 'poster') {
     const reason = status === 'index_recovery' ? '索引待恢复' : STATUS_TEXT[status];
     const label = `<span class="wall-title" title="${esc(title)}">${esc(title)}</span><small>${reason} · ${action}</small>`;
     return `<button type="button" class="wall-card pending-card${thumb ? ' is-thumb' : ''}${caption ? ' has-caption' : ''}" data-edit-pending="${item.id}" data-maintenance="${status}" aria-label="${action}：${esc(title)}">
-      <span class="wall-poster${thumb ? ' is-thumb' : ''}">${caption ? `<span class="wall-caption">${label}</span>` : `<span class="wall-path">${esc(title)}</span>`}</span>
+      <span class="wall-poster${thumb ? ' is-thumb' : ''}">${caption ? `<span class="wall-caption">${label}</span>` : `<span class="wall-path" aria-hidden="true"><span class="wall-path-mark">${icon('film')}</span><span class="wall-path-text">${esc(title)}</span></span>`}</span>
       ${caption ? '' : `<span class="wall-meta">${label}</span>`}
     </button>`;
   }
@@ -654,13 +683,13 @@ function wallCard(item, layout = 'poster') {
   const srcset = poster ? `${poster} 1x, ${embyImageURL(item, posterKind, posterWidth * 2)} 2x` : '';
   const progress = item.RunTimeTicks > 0 && ud.PlaybackPositionTicks > 0
     ? Math.min(100, Math.round(ud.PlaybackPositionTicks / item.RunTimeTicks * 100)) : 0;
-  const subtitle = esc([item.ProductionYear, item.OriginalTitle].filter(Boolean).join(' · '));
+  const subtitle = esc(item.ProductionYear || '');
   const selected = typeof wallState !== 'undefined' && wallState?.translateSelection?.has(String(item.Id)) ? ' checked' : '';
   const titleButton = `<button type="button" class="wall-title" data-open="${esc(item.Id)}" title="${esc(title)}">${esc(title)}</button>`;
   return `<article class="wall-card${thumb ? ' is-thumb' : ''}${caption ? ' has-caption' : ''}" data-play="${esc(item.Id)}">
     <div class="wall-poster${thumb ? ' is-thumb' : ''}">
-      ${poster ? `<img loading="lazy" src="${esc(poster)}" srcset="${esc(srcset)}" alt="">` : `<span class="wall-path">${esc(title)}</span>`}
-      <div class="wall-badges">${ud.Played ? `<span class="wall-badge played" role="img" aria-label="已看" title="已看">${icon('check')}</span>` : ''}${ud.IsFavorite ? '<span class="wall-badge fav">♥</span>' : ''}${item.PartCount > 1 ? `<span class="wall-badge multi">${item.PartCount} 段</span>` : ''}</div>
+      ${poster ? `<img loading="lazy" src="${esc(poster)}" srcset="${esc(srcset)}" alt="">` : `<span class="wall-path" aria-hidden="true"><span class="wall-path-mark">${icon('film')}</span><span class="wall-path-text">${esc(title)}</span></span>`}
+      <div class="wall-badges">${ud.Played ? `<span class="wall-badge played" role="img" aria-label="已看" title="已看">${icon('check')}</span>` : ''}${ud.IsFavorite ? '<span class="wall-badge fav" role="img" aria-label="已收藏" title="已收藏">♥</span>' : ''}${item.PartCount > 1 ? `<span class="wall-badge multi">${item.PartCount} 段</span>` : ''}</div>
       ${progress ? `<div class="wall-progress"><i style="width:${progress}%"></i></div>` : ''}
       ${me?.is_admin ? `<label class="wall-select"><input type="checkbox" data-translate-select="${esc(item.Id)}" aria-label="选择翻译：${esc(title)}"${selected}>选择</label>` : ''}
       <div class="wall-actions"><button class="icon-btn" data-more="${esc(item.Id)}" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作：${esc(title)}" title="更多操作">${icon('more')}</button></div>
@@ -2118,23 +2147,56 @@ async function pageFirewall() {
     return;
   }
   content.innerHTML = `
-    <div id="firewall-blocklist"></div>
-    <section class="panel firewall-audit" aria-labelledby="firewall-login-title">
-      <div class="panel-head"><h2 id="firewall-login-title">登录记录</h2><span class="hint" style="margin:0">只读 · 保留 90 天且最多 5 万条</span><button id="firewall-login-refresh" class="btn btn-sm" type="button">${icon('refresh')} 刷新</button></div>
-      <form id="firewall-login-filter" class="field-grid audit-filter">
-        <div class="field"><label for="firewall-login-ip">来源 IP（精确匹配）</label><input id="firewall-login-ip" type="text" inputmode="text" autocomplete="off" placeholder="IPv4 或 IPv6；留空为全部" value="${esc(firewallFilters.ip)}"></div>
-        <div class="field"><label for="firewall-login-result">登录结果</label><select id="firewall-login-result">${[['all', '全部结果'], ['success', '成功'], ['failed', '失败']].map(([value, text]) => `<option value="${value}"${firewallFilters.result === value ? ' selected' : ''}>${text}</option>`).join('')}</select></div>
-        <div class="form-foot"><button class="btn" type="submit">应用筛选</button><button class="btn" id="firewall-login-reset" type="button">清除筛选</button></div>
-      </form>
-      <p class="hint">IP 为精确匹配，不支持模糊查询或 CIDR；筛选与翻页同时生效，每页 ${FIREWALL_PAGE_SIZE} 条。</p>
-      <p id="firewall-login-error" role="alert" hidden></p>
-      <div id="firewall-login-body"></div>
-    </section>
-    <section class="panel firewall-audit" aria-labelledby="firewall-play-title">
-      <div class="panel-head"><h2 id="firewall-play-title">播放记录</h2><span class="hint" style="margin:0">同一用户同一影片合并为一行 · 保留 90 天</span><button id="firewall-play-refresh" class="btn btn-sm" type="button">${icon('refresh')} 刷新</button></div>
-      <div id="firewall-play-body"></div>
-    </section>`;
+    <div class="firewall-tabs" role="tablist" aria-label="防火墙分区">
+      <button type="button" role="tab" id="firewall-tab-blocklist" aria-controls="firewall-panel-blocklist" aria-selected="true" tabindex="0">IP 黑名单</button>
+      <button type="button" role="tab" id="firewall-tab-login" aria-controls="firewall-panel-login" aria-selected="false" tabindex="-1">登录记录</button>
+      <button type="button" role="tab" id="firewall-tab-play" aria-controls="firewall-panel-play" aria-selected="false" tabindex="-1">播放记录</button>
+    </div>
+    <div id="firewall-panel-blocklist" class="firewall-panel" role="tabpanel" aria-labelledby="firewall-tab-blocklist" tabindex="0">
+      <div id="firewall-blocklist"></div>
+    </div>
+    <div id="firewall-panel-login" class="firewall-panel" role="tabpanel" aria-labelledby="firewall-tab-login" tabindex="0" hidden>
+      <section class="panel firewall-audit" aria-labelledby="firewall-login-title">
+        <div class="panel-head"><h2 id="firewall-login-title">登录记录</h2><span class="hint" style="margin:0">只读 · 保留 90 天且最多 5 万条</span><button id="firewall-login-refresh" class="btn btn-sm" type="button">${icon('refresh')} 刷新</button></div>
+        <form id="firewall-login-filter" class="field-grid audit-filter">
+          <div class="field"><label for="firewall-login-ip">来源 IP（精确匹配）</label><input id="firewall-login-ip" type="text" inputmode="text" autocomplete="off" placeholder="IPv4 或 IPv6；留空为全部" value="${esc(firewallFilters.ip)}"></div>
+          <div class="field"><label for="firewall-login-result">登录结果</label><select id="firewall-login-result">${[['all', '全部结果'], ['success', '成功'], ['failed', '失败']].map(([value, text]) => `<option value="${value}"${firewallFilters.result === value ? ' selected' : ''}>${text}</option>`).join('')}</select></div>
+          <div class="form-foot"><button class="btn" type="submit">应用筛选</button><button class="btn" id="firewall-login-reset" type="button">清除筛选</button></div>
+        </form>
+        <p class="hint">IP 为精确匹配，不支持模糊查询或 CIDR；筛选与翻页同时生效，每页 ${FIREWALL_PAGE_SIZE} 条。</p>
+        <p id="firewall-login-error" role="alert" hidden></p>
+        <div id="firewall-login-body"></div>
+      </section>
+    </div>
+    <div id="firewall-panel-play" class="firewall-panel" role="tabpanel" aria-labelledby="firewall-tab-play" tabindex="0" hidden>
+      <section class="panel firewall-audit" aria-labelledby="firewall-play-title">
+        <div class="panel-head"><h2 id="firewall-play-title">播放记录</h2><span class="hint" style="margin:0">同一用户同一影片合并为一行 · 保留 90 天</span><button id="firewall-play-refresh" class="btn btn-sm" type="button">${icon('refresh')} 刷新</button></div>
+        <div id="firewall-play-body"></div>
+      </section>
+    </div>`;
   firewallStop = window.mountIPBlocklist(content.querySelector('#firewall-blocklist'), { apiRequest: api, isCurrent: current });
+
+  const firewallTabs = ['blocklist', 'login', 'play'].map(key => ({
+    button: content.querySelector(`#firewall-tab-${key}`),
+    panel: content.querySelector(`#firewall-panel-${key}`)
+  }));
+  const selectFirewallTab = target => firewallTabs.forEach(({ button, panel }) => {
+    const selected = button === target;
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    panel.hidden = !selected;
+  });
+  firewallTabs.forEach(({ button }, index) => {
+    button.addEventListener('click', () => selectFirewallTab(button));
+    button.addEventListener('keydown', event => {
+      const direction = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      const next = event.key === 'Home' ? firewallTabs[0].button : event.key === 'End' ? firewallTabs.at(-1).button : direction ? firewallTabs[(index + direction + firewallTabs.length) % firewallTabs.length].button : null;
+      if (!next) return;
+      event.preventDefault();
+      selectFirewallTab(next);
+      next.focus();
+    });
+  });
 
   const loginBody = content.querySelector('#firewall-login-body'), playBody = content.querySelector('#firewall-play-body');
   const loginError = content.querySelector('#firewall-login-error');
@@ -2285,9 +2347,10 @@ async function pageSettings() {
     api('/apikeys'), api('/recovery'), api('/users'), api('/libraries')
   ]);
   if (gen !== pageGen) return; // 等待期间切走了页面，这次结果作废
+  stopLibrarySprites();
   const keys = keyData.items || [];
   const recoveryCount = (recovery.items || []).length;
-  const primary = [['account', '账户与安全'], ['users', '用户与授权'], ['notifications', '通知']];
+  const primary = [['account', '账户与安全'], ['users', '用户与授权'], ['libraries', '媒体库'], ['notifications', '通知']];
   const maintenance = [['logs', '日志与保留'], ['cache', '图片缓存'], ['collection', '合集封面']];
   if (recoveryCount) primary.push(['recovery', `索引恢复（${recoveryCount}）`]);
   else maintenance.push(['recovery', '索引恢复']);
@@ -2301,6 +2364,7 @@ async function pageSettings() {
         <div class="settings-maintenance-links">${categoryButtons(maintenance)}</div>
       </details>
     </nav>
+    <div class="settings-category" data-settings-panel="libraries" hidden></div>
     <div class="settings-category" data-settings-panel="account">
     <section class="panel">
       <div class="panel-head"><h2>登录会话</h2></div>
@@ -2431,6 +2495,7 @@ async function pageSettings() {
     </div>
 
     </div></div>`;
+  renderLibraries(content.querySelector('[data-settings-panel="libraries"]'), libs, true);
   mountSettingsCategories(content);
   const logHost = document.querySelector('#log-settings');
   void mountLogSettings(logHost, api, () => gen === pageGen && logHost.isConnected);
@@ -2639,6 +2704,7 @@ async function pageTasks() {
         <div class="panel-actions">
           <select id="task-type" aria-label="任务类型"><option value="">全部类型</option>${Object.entries(TASK_TYPE_TEXT).map(([value, text]) => `<option value="${esc(value)}">${esc(text)}</option>`).join('')}</select>
           <select id="task-status" aria-label="任务状态"><option value="">全部状态</option>${Object.entries(RUN_STATUS_TEXT).map(([value, text]) => `<option value="${esc(value)}">${esc(text)}</option>`).join('')}</select>
+          <a class="btn btn-sm" href="#scheduled">计划任务</a>
           <button id="task-refresh" class="btn btn-sm">${icon('refresh')}<span>刷新</span></button>
         </div>
       </div>
@@ -2710,9 +2776,28 @@ async function pageScrape() {
 
   content.innerHTML = `
     <div class="scrape-layout"><div class="scrape-tools-grid">
-    <div class="scrape-operation-stack" role="group" aria-label="刮削与头像">
+    <section class="panel intake-run-card" id="intake-run-card" aria-labelledby="intake-heading">
+      <div class="panel-head"><div><p class="eyebrow">MEDIA INTAKE</p><h2 id="intake-heading">媒体入库</h2></div>
+        <a class="btn" href="?status=pending#items">待处理媒体 →</a>
+      </div>
+      <p class="hint">扫描后，服务端会自动为已开启该功能的媒体库中本次新发现且没有 NFO 的影片补齐资料。</p>
+      <div class="filters intake-controls">
+        <label class="field">扫描范围<select id="intake-library"><option value="">全部媒体库</option>${libOptions}</select></label>
+        <button id="intake-scan" class="btn btn-accent" type="button"${libraries.length && !(typeof scanBlocked !== 'undefined' && scanBlocked) ? '' : ' disabled'}>${icon('refresh')}<span>开始扫描入库</span></button>
+        <a class="btn" href="#settings-libraries">媒体库管理</a>
+      </div>
+    </section>
+    <section id="scrape-progress" class="panel scrape-shared-progress" aria-label="刮削与头像共用任务进度" hidden>
+      <div class="panel-head"><h2>当前刮削 / 头像任务</h2><button id="scrape-cancel" class="btn btn-sm" disabled>中止当前任务</button></div>
+      <div class="scan-progress-head"><strong id="scrape-progress-title">刮削中…</strong><span id="scrape-progress-count"></span></div>
+      <progress class="task-progress-fill" id="scrape-progress-fill" max="100" aria-labelledby="scrape-progress-title" aria-describedby="scrape-progress-count">刮削进度</progress>
+      <small id="scrape-progress-detail"></small>
+      <details id="scrape-failures" hidden><summary>失败/待确认样例</summary><ul></ul></details>
+    </section>
+    <div id="scrape-progress-announcement" class="sr-only" role="status" aria-atomic="true"></div>
+    <div class="scrape-operation-stack" role="group" aria-label="刮削管理">
     <section class="panel" id="scrape-run-card">
-      <div class="panel-head"><h2>元数据刮削</h2>
+      <div class="panel-head"><h2>手动刮削</h2>
         <div class="panel-actions"><span class="hint" id="scrape-count" style="margin:0"></span></div>
       </div>
       <div class="filters">
@@ -2736,17 +2821,9 @@ async function pageScrape() {
       </div>
     </details>
     </div>
-    <section class="panel" id="translation-card"><h2>独立翻译任务</h2><p class="hint">此处只执行一次。需要定时运行，请在<a href="#scheduled">计划任务</a>配置并启用调度；翻译连接在本页下方设置。</p><div class="field-grid">
+    <details class="panel disclosure" id="translation-card"><summary class="disclosure-summary">独立翻译任务</summary><div class="disclosure-body"><p class="hint">此处只执行一次。需要定时运行，请在<a href="#scheduled">计划任务</a>配置并启用调度；翻译连接在下方设置。</p><div class="field-grid">
     <div class="field"><label for="translate-library">范围</label><select id="translate-library"><option value="0">全部媒体库（启动前需确认）</option>${(libs.items || []).map(lib => `<option value="${esc(lib.Id)}">${esc(lib.Name)}</option>`).join('')}</select></div>
-    <div class="field"><label for="translate-limit">数量上限（0 为不限）</label><input id="translate-limit" type="number" min="0" max="100000" step="1" value="0"></div></div>${translationWidget('translate-task')}</section>
-      <section id="scrape-progress" class="panel scrape-shared-progress" aria-label="刮削与头像共用任务进度" hidden>
-        <div class="panel-head"><h2>当前刮削 / 头像任务</h2><button id="scrape-cancel" class="btn btn-sm" disabled>中止当前任务</button></div>
-        <div class="scan-progress-head"><strong id="scrape-progress-title">刮削中…</strong><span id="scrape-progress-count"></span></div>
-        <progress class="task-progress-fill" id="scrape-progress-fill" max="100" aria-labelledby="scrape-progress-title" aria-describedby="scrape-progress-count">刮削进度</progress>
-        <small id="scrape-progress-detail"></small>
-        <details id="scrape-failures" hidden><summary>失败/待确认样例</summary><ul></ul></details>
-      </section>
-      <div id="scrape-progress-announcement" class="sr-only" role="status" aria-atomic="true"></div>
+    <div class="field"><label for="translate-limit">数量上限（0 为不限）</label><input id="translate-limit" type="number" min="0" max="100000" step="1" value="0"></div></div>${translationWidget('translate-task')}</div></details>
     <details class="panel disclosure scrape-configuration" id="scrape-configuration">
       <summary class="disclosure-summary">服务连接与刮削策略（含共享翻译服务）</summary>
       <div class="disclosure-body">
@@ -2798,6 +2875,16 @@ async function pageScrape() {
   mountTranslation(translationRoot, () => ({ library_id: Number(document.querySelector('#translate-library').value), limit: Number(document.querySelector('#translate-limit').value) }), () => document.querySelector('#translate-task') === translationRoot);
 
   const num = id => Number(document.querySelector(id).value) || 0;
+  const identity = token;
+  document.querySelector('#intake-scan').addEventListener('click', () => {
+    const libraryID = document.querySelector('#intake-library').value;
+    void runScan(libraryID || undefined, (taskID, result) => {
+      if (gen !== pageGen || identity !== token || localStorage.getItem('emby_token') !== identity) return;
+      const awaitingDiscovery = result === undefined;
+      if (awaitingDiscovery) renderScrapeProgress(null);
+      startScrapePolling(false, taskID, awaitingDiscovery);
+    });
+  });
   document.querySelector('#scrape-form').addEventListener('submit', async event => {
     event.preventDefault();
     const body = {
@@ -2930,10 +3017,12 @@ function renderScrapeProgress(p, announce = false) {
   if (!p || (!p.running && !p.finished_at)) { el.panel.hidden = true; return; }
   el.panel.hidden = false;
   const avatar = p.kind === 'scrape_avatars';
-  const label = avatar ? '头像补全' : '刮削';
-  el.title.textContent = p.running ? (avatar ? '正在补演员头像' : '正在刮削')
+  const discovery = p.kind === 'scan_discovery';
+  const label = avatar ? '头像补全' : (discovery ? '自动刮削' : '刮削');
+  el.title.textContent = p.running ? (avatar ? '正在补演员头像' : (discovery ? '正在自动刮削新媒体' : '正在刮削'))
     : `${label}${p.cancelled ? '已中止' : (p.error || p.failed ? '结束（存在错误）' : '结束')}`;
-  renderTaskProgress(el, p, '正在处理…', '失败/待确认样例', announce);
+  renderTaskProgress(el, p, discovery ? '正在为本次扫描发现的新媒体补齐资料…' : '正在处理…', '失败/待确认样例', announce);
+  if (discovery && p.scan_task_id) el.detail.textContent = `来源扫描 #${p.scan_task_id} · ${el.detail.textContent}`.replace(/ · $/, '');
 }
 
 // 每次请求完成后才安排下一次；stop仅停止观察，不取消后台任务。
@@ -2976,8 +3065,8 @@ function startProgressPolling(path, onProgress, onUnavailable, keepObserving = (
   return stop;
 }
 
-function observeScrapeProgress(onProgress, onUnavailable) {
-  const poll = () => startProgressPolling('/scrape/progress', onProgress, onUnavailable);
+function observeScrapeProgress(onProgress, onUnavailable, keepObserving = () => false) {
+  const poll = () => startProgressPolling('/scrape/progress', onProgress, onUnavailable, keepObserving);
   if (typeof ReadableStream === 'undefined') return poll();
   const controller = new AbortController(), identity = token;
   let stopped = false, terminal = false, denied = false, deadline, stopFallback;
@@ -3005,7 +3094,7 @@ function observeScrapeProgress(onProgress, onUnavailable) {
           throw new Error('progress stream ended');
         }
         if (event !== 'progress' || typeof data.running !== 'boolean') return;
-        terminal = !data.running;
+        terminal = !data.running && !keepObserving(data);
         onProgress(data);
       });
       try {
@@ -3030,13 +3119,21 @@ function observeScrapeProgress(onProgress, onUnavailable) {
 
 function stopScrapePolling() { if (scrapeTimer) { scrapeTimer(); scrapeTimer = null; } }
 
-function startScrapePolling(launched = false) {
+function startScrapePolling(launched = false, scanTaskID = null, awaitingDiscovery = false) {
   stopScrapePolling();
   const gen = pageGen;
   let observedRunning = launched;
+  const matchesScan = p => p.kind === 'scan_discovery' && p.scan_task_id === scanTaskID;
   if (launched) scrapeEls().announcement.textContent = '';
   scrapeTimer = observeScrapeProgress(p => {
     if (gen !== pageGen) return;
+    if (scanTaskID && !matchesScan(p) && (awaitingDiscovery || p.kind === 'scan_discovery')) {
+      // Unrelated work still blocks new writes, but its result is not this scan's progress.
+      document.querySelector('#scrape-start').disabled = p.running || awaitingDiscovery;
+      document.querySelector('#avatar-start').disabled = p.running || awaitingDiscovery;
+      document.querySelector('#scrape-cancel').disabled = true;
+      return;
+    }
     renderScrapeProgress(p, !p.running && !!p.finished_at && observedRunning);
     observedRunning = p.running;
   }, delay => {
@@ -3052,7 +3149,7 @@ function startScrapePolling(launched = false) {
     el.detail.textContent = delay === null
       ? '进度读取受限，任务状态未确认。请检查登录或权限后重新进入此页。'
       : `进度暂不可用，任务状态未确认；${delay / 1000}秒后自动重试。`;
-  });
+  }, p => awaitingDiscovery && !matchesScan(p));
 }
 
 /* ------------------------------------------------------------ 单条刮削预览 */
@@ -3470,7 +3567,7 @@ const CRON_PRESETS = [
   ['每周一 04:00', '0 4 * * 1'],
   ['每月 1 日 05:00', '0 5 1 * *']
 ];
-const TASK_TYPE_TEXT = { scan: '扫描媒体库', reindex: '重建索引', probe: '媒体信息探测', translate: '独立翻译', sprites: '视频预览生成', video_sprites: '视频预览生成', scrape: '元数据刮削', scrape_avatars: '补演员头像', artwork_screenshot: '视频截图', artwork_provider: '上游图片获取' };
+const TASK_TYPE_TEXT = { scan: '扫描媒体库', reindex: '重建索引', probe: '媒体信息探测', translate: '独立翻译', sprites: '视频预览生成', video_sprites: '视频预览生成', scrape: '元数据刮削', scan_discovery: '新媒体自动刮削', scrape_avatars: '补演员头像', artwork_screenshot: '视频截图', artwork_provider: '上游图片获取' };
 const RUN_STATUS_TEXT = { success: '成功', succeeded: '成功', failed: '失败', skipped: '跳过', running: '进行中', queued: '排队中', interrupted: '进程重启中断', cancelled: '已中止', canceled: '已中止', unknown: '状态未知' };
 
 let scheduledFocus = null;
@@ -4115,6 +4212,7 @@ const pages = {
   libraries: pageLibraries,
   items: pageItems,
   settings: pageSettings,
+  'settings-libraries': pageSettings,
   firewall: pageFirewall,
   logs: pageLogs,
   scrape: pageScrape,
@@ -4136,6 +4234,7 @@ let pageGen = 0;
 
 async function page(name) {
   // 浮层属于来源页上下文，切页/前进后退时先收起（P1-7）。
+  if (name === 'settings-libraries') { settingsCategory = 'libraries'; name = 'settings'; }
   if (name === 'activity') name = 'firewall'; // 旧书签/历史记录仍指向防火墙页
   if (name === 'translate') name = 'scrape'; // 旧翻译书签归并到资料处理页
   createdAPIKey = null; // 导航销毁仅在创建页暂存的 Emby API 密钥原文。
@@ -4390,7 +4489,7 @@ function renderScanProgress(p) {
   scanPanel.hidden = false;
   const hasFailure = p.error || p.failed || p.incomplete;
   const summary = !p.running && p.library_results?.length ? p.library_results : null;
-  scanClose.hidden = p.running || (!hasFailure && !summary);
+  scanClose.hidden = p.running || (!hasFailure && !summary && !p.auto_scrape);
   const summaryBox = document.querySelector('#scan-library-summary');
   if (summaryBox) {
     summaryBox.hidden = !summary;
@@ -4424,6 +4523,19 @@ function renderScanProgress(p) {
   if (p.failed) parts.push(`失败 ${p.failed}`);
   if (p.running && p.current) parts.push(`当前 ${baseName(p.current)}`);
   if (p.error) parts.push(`错误：${p.error}`);
+  if (p.auto_scrape) {
+    const auto = p.auto_scrape;
+    const state = {
+      disabled: '本次未启用自动刮削', no_candidates: '没有符合条件的新媒体',
+      not_configured: '未启动自动刮削：MetaTube 未配置', busy: '未启动自动刮削：刮削服务繁忙',
+      unavailable: '未启动自动刮削：无法读取设置或新媒体',
+      running: '已启动自动刮削', started: '已启动自动刮削',
+      succeeded: '自动刮削已完成', failed: '自动刮削未完整完成'
+    };
+    parts.push(state[auto.status] || '自动刮削状态未确认');
+    if (auto.candidate_count) parts.push(`本次自动刮削候选 ${auto.candidate_count} 条`);
+    if (auto.error) parts.push(auto.error);
+  }
   scanDetail.textContent = parts.join(' · ') || (p.running ? '正在读取目录…' : '');
 }
 
@@ -4435,6 +4547,8 @@ function stopScanPolling() {
 
 function setScanBusy(busy) {
   scanBlocked = !!busy;
+  const intake = document.querySelector('#intake-scan');
+  if (intake) intake.disabled = scanBlocked || !document.querySelector('#intake-library').options[1];
 }
 
 function scanProgressUnavailable(delay) {
@@ -4497,12 +4611,13 @@ function startScanPolling() {
     if (!p.running) {
       const pending = scanWallRefresh;
       scanWallRefresh = null;
+      if (p.task_confirmed) pending?.onUpdate?.(p.task_id, p.auto_scrape ?? null);
       if (pending?.accepted && (p.task_confirmed || pending.sawRunning) &&
           pending.gen === pageGen && pending.wall === wallGen && pending.identity === token &&
           localStorage.getItem('emby_token') === pending.identity &&
           pages[location.hash.replace('#', '')] === pageItems) reloadWall();
       stopScanPolling();
-      if (p.finished_at && !p.failed && !p.error && !p.incomplete && !p.library_results?.length) {
+      if (p.finished_at && !p.failed && !p.error && !p.incomplete && !p.auto_scrape && !p.library_results?.length) {
         const observation = scanObservation;
         scanHideTimer = setTimeout(() => {
           if (observation !== scanObservation || scanSubmitting || scanTimer) return;
@@ -4517,11 +4632,11 @@ function startScanPolling() {
   }, () => scanSubmitting, readScanProgress);
 }
 
-async function runScan(libraryId) {
+async function runScan(libraryId, onUpdate) {
   // 行内入口也必须服从全局状态：提交在途、状态未知或已确认运行均不可再次POST。
   if (scanSubmitting || scanBlocked || localStorage.getItem('emby_token') !== token) return;
   const gen = pageGen, requestGen = wallGen;
-  const pending = { gen, wall: requestGen, identity: token, accepted: false, taskId: null, sawRunning: false };
+  const pending = { gen, wall: requestGen, identity: token, accepted: false, taskId: null, sawRunning: false, onUpdate };
   scanWallRefresh = pending;
   scanSubmitting = true;
   let completed = false, denied = false;
@@ -4541,6 +4656,7 @@ async function runScan(libraryId) {
     pending.accepted = true;
     pending.taskId = Number.isSafeInteger(accepted?.task_id) && accepted.task_id > 0 ? accepted.task_id : null;
     completed = true;
+    if (pending.taskId) onUpdate?.(pending.taskId);
     toast('扫描任务已启动，可在进度面板中查看状态');
   } catch (e) {
     toast(e.message, 'error');

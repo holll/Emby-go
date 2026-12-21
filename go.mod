@@ -3,6 +3,7 @@ module emby-go
 go 1.27.4
 
 require (
+	github.com/coder/websocket v1.8.15
 	github.com/deepteams/webp v1.2.9
 	github.com/gin-gonic/gin v1.12.0
 	github.com/redis/go-redis/v9 v9.24.1

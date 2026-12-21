@@ -371,6 +371,29 @@ func Save(path string, m MovieMeta) error {
 	return os.WriteFile(path, append([]byte(xml.Header), b...), 0644)
 }
 
+func saveAtomicLockedCreateOnly(path string, m MovieMeta) (bool, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".nfo-create-*")
+	if err != nil {
+		return false, err
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, err
+	}
+	defer os.Remove(tmpPath)
+	if err := Save(tmpPath, m); err != nil {
+		return false, err
+	}
+	if err := os.Link(tmpPath, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // saveAtomicLocked 是不持锁的原子写内核，供已持锁的调用方复用
 // （UpdateScraped 新建 NFO 时会走到这里，重复加锁会死锁）。
 func saveAtomicLocked(path string, m MovieMeta) error {

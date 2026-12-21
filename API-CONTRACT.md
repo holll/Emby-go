@@ -22,6 +22,7 @@
 
 - 图片端点（`/Items/:id/Images/*`、刮削图片代理）保持匿名，以兼容浏览器 `<img>` 与客户端图片缓存。
 - 流端点（`/Videos/:id/stream`）必须鉴权：302 直拉真实地址，未鉴权可凭据外泄。
+- WebSocket 握手（`GET /embywebsocket`、`GET /emby/embywebsocket`）沿用同一认证：凭据可走 `api_key` / `ApiKey` 查询参数、`X-Emby-Token` 等请求头；`deviceId` 为协议兼容参数，不参与会话绑定。API 密钥 scope 同样允许这两个路径。
 
 ## 3. 错误信封
 
@@ -142,6 +143,7 @@
 ### 4.1 多用户管理面（批次 86 起）
 
 - `GET /api/admin/users` → `{"users":[{id,name,is_admin,created_at,last_login_at,library_ids}],"total":n}`；不返回密码哈希。
+- 扫描结果新增可选 `auto_scrape:{status,candidate_count,task_id?,error?}`：按库开关默认关闭；状态 `disabled|no_candidates|not_configured|busy|running|unavailable`。这是扫描响应的不可变交接快照；`status="running"` 与 `task_id` 表示独立的 `scan_discovery` 子任务已登记，不代表其最终结果。用 `GET /api/admin/tasks/:id` 查询该 `task_id` 的终态，刮削任务细项仍见 `/api/admin/scrape/progress` / SSE；进度 `kind="scan_discovery"` 且 `scan_task_id` 指回发起扫描。子任务失败由其任务状态及既有刮削进度 `failures/error/index_refresh_failed` 展示。开关出现在 `GET /api/admin/libraries` 每项的 `auto_scrape_new`，默认 `false`，通过认证管理员的 `GET/PUT /api/admin/libraries/:id/auto-scrape` 查询/更新（PUT body `{"enabled":true|false}`）。仅实际入库扫描触发：异步扫描、旧同步扫描及定时扫描；重建索引与刮削后的索引刷新不触发。候选必须是本轮扫描组事务首次插入且当前仍 `pending`、无已登记 NFO 的精确影片 ID；同轮已成功提交的候选即使后续库扫描失败仍可运行，未提交/失败组不纳入。扫描时发现已有但不可读的 NFO 有独立备注并明确排除；运行前再次检查 sidecar，避免覆盖扫描之后出现的 NFO。只刮削精确 ID，不查询历史积压、不自动重试，配置 `overwrite=false`。
 - `POST /api/admin/users` → 201；`PUT /api/admin/users/:id`、`PUT /api/admin/users/:id/libraries`、`DELETE /api/admin/users/:id`（删除当前账户 400）。
 - `GET /api/admin/login-events?user_id=&start=&limit=&ip=&result=` → 登录审计分页（批次 1110）：`start` 默认 0，`limit` 默认 20、范围 1–100；`user_id`/`start` 必须为非负整数，分页参数只允许单值，显式空值、非法格式、溢出或越界返回 400；`ip` 为 IPv4/IPv6 精确匹配（不支持模糊/CIDR，非法 400），`result` 取 `all|success|failed`。响应 `{"events":[…],"total":n}`，`total` 是筛选后的匹配总数，翻页直接使用。失败登录 `user_id=0`，不归因具体账户。
 - `GET /api/admin/playback-events?user_id=&start=&limit=` → 播放记录合并视图（批次 1110）：同一 `(user_id, movie_id)` 只保留一行，`play_count` 是不同播放会话数（`COUNT(DISTINCT session_key)`），`last_at/position_ticks/last_kind` 取该组合 id 最大的事件；按最近播放倒序，`start` 默认 0、`limit` 默认 20、范围 1–100；分页参数与登录审计相同，非法、空值、重复或越界返回 400。响应 `{"items":[…],"total":n}`。不提供逐次明细；`position_ticks` 由前端按 10,000,000 ticks/秒显示，没有总时长就不算百分比。`movie_title`/`user_name` 为快照，用户删除后仍保留（`user_name` 为空）。
@@ -179,6 +181,7 @@
 - 未匹配路由只返回 `404 NOT_FOUND`、`Cache-Control: no-store`，不再记录未实现端点，`/api/admin/probe` 与历史清空接口已删除。历史 `api_probe` 数据保留在库中但不再写入、不再提供查询入口；需要补接口时直接看请求日志。
 - **安全取舍：即使 debug 关闭，URL 内 api_key/token 等凭据仍可能落入 request 日志。** 此项仅取消入站请求 URL 脱敏，不改变历史结构化 app 日志接口、上游错误脱敏、鉴权或响应内容。不恢复历史已遮盖的 URL；关闭 debug 不删除旧记录，也不恢复 URL 脱敏。
 - **原始日志流（2026-11-12）：**运行日志页以 `app.log` / `requests.log` 区分两个逻辑来源，磁盘仍沿用 `log/app-YYYY-MM-DD.log` / `log/request-YYYY-MM-DD.log` 的按日轮转命名，不重命名既有文件。新增 `/api/admin/logs/stream` 按管理员明确选择原样展示文件内容，包括 request URL 中可能存在的凭据；不再套用结构化视图的脱敏或隐藏占位符。正文仅作为文本渲染，不能作为 HTML 执行；该例外不扩展到其它接口或日志写入政策。
+- **WebSocket 握手例外（2026-12-18）：**`GET /embywebsocket` 与 `GET /emby/embywebsocket`（含已注册的小写变体）的普通/debug 请求日志只记录 URL path，不记录 query；握手 query 中的 `api_key` 与 `deviceId` 不落入请求日志。其它路径仍按上一条记录原始 `RequestURI`；握手被拒（401/403/503）时也按同样规则只记录 path。
 
 ### 4.4 全量与增量扫描
 
@@ -475,6 +478,21 @@
 **仍不实现的（有意）**：字幕 `GET /Videos/{Id}/{MediaSourceId}/Subtitles/{Index}/Stream.{Format}`——探测器只记录「是否内嵌」，不保存外挂字幕文件路径，物理上无法对外提供；Live TV / DLNA / 音乐 / 插件 / Sync / 播放列表不在本项目范围；管理面走自有 `/api/admin/*`，不重复实现 Emby 管理端点。
 
 回归测试见 `internal/server/emby_doc_endpoints_test.go`（7 个用例，逐条断言文档形状）。
+
+### 4.22 Emby WebSocket（2026-12-18）
+
+实现为真实 WebSocket 升级端点（成熟库 `github.com/coder/websocket`，不手写 RFC 6455），复用 Emby 认证与 API 密钥 scope：
+
+- 端点：`GET /embywebsocket` 与 `GET /emby/embywebsocket`（Gin 路由大小写敏感，混合大小写返回 404）。根路径 `/` 仍是 Web 管理首页，不承载 WebSocket。
+- 握手：需有效的 Emby 登录会话（受过期/撤销约束）或已注册的 Emby API 密钥；匿名、过期、撤销、无效 token 返回 `401 AUTH_INVALID`；API 密钥访问管理面仍为 `403 API_KEY_SCOPE`，但可升级这两个路径；服务已开始关停后升级返回 `503 UNAVAILABLE`。协议查询参数 `api_key`、`deviceId` 均接受，`deviceId` 仅作为协议兼容参数接收，不参与校验或会话绑定。
+- 线协议：服务端发送 UTF-8 JSON **Text** 帧，信封固定为 `{"MessageType":"...","Data":...}`；客户端入站消息（包括 SDK 的二进制 JSON 动作帧）会被读取但忽略，不改变服务端状态。服务不主动发应用层 ping/heartbeat；协议级 ping/pong 由库处理。默认校验浏览器 Origin 同源；无 Origin 的原生客户端允许。单条入站消息上限 32 KiB，超限由库以 `1009` 关闭连接。
+- 已实现的服务端事件：
+  - `UserDataChanged`：仅在已提交的已看/未看、收藏、评分（赞/踩）或播放进度/开始/停止发生变化后发送；`Data` 为 `{"UserId":"<十进制用户ID>","UserDataList":[<UserItemDataDto>]}`，每个事件固定一条更新，元素形状与 `GET /Users/{uid}/Items/:id/UserData` 相同。只发给同一 `UserId` 的连接，从不跨用户广播。写失败、对象不存在或当前用户不可见、值未变化、重复 `Stopped` 或停止后的迟到进度都不会发送；`UserData` 批量接口按实际提交的字段逐个发送已提交快照，部分成功只报告已提交字段。每条连接发送前重新验证会话/密钥，过期或撤销后断开而不是投递。`HideFromResume` 不产生该事件。
+  - `ServerShuttingDown`：仅在 `BeginShutdown` 真实关停生命周期发送一次，`Data` 为空字符串；对所有在线连接尽力投递（总预算 3 秒）后关闭，随后拒绝新升级并等待连接退出。普通请求错误、重启探测或进程退出不伪造此事件。
+- 明确不支持/未发送：`RestartRequired`、`ServerRestarting`、`UserUpdated`、`UserDeleted`、`NotificationAdded`、`NotificationUpdated`、`NotificationsMarkedRead`、`Play`、`Playstate`、`GeneralCommand`、`Sessions`、`SessionEnded`、`LibraryChanged`、`ScheduledTaskEnded`、`PackageInstallCompleted`、`PluginUninstalled`、`SyncJob*` 等没有当前业务事件源或没有安全绑定依据的消息；不实现客户端动作帧的副作用。
+- **远控（Play/Playstate/GeneralCommand）明确缺口：**握手只有用户凭据与可选 `deviceId`，没有可校验的 session/PlaySessionId；`GET /Sessions` 的 `Id` 是客户端播放上报的 `PlaySessionId`，`AuthenticationResult.SessionInfo.Id` 每次登录随机生成且不落库；同一用户/设备可同时存在多个 WS 连接；`SupportsRemoteControl` 恒为 `false`、`SupportedCommands` 恒为 `[]`，`POST /Sessions/Capabilities` 与 `/Sessions/Capabilities/Full` 仍是 no-op。因此无法把 WS 连接精确绑定到某个可控会话，本服务不发送 `Play`/`Playstate`/`GeneralCommand`，不按用户广播伪装远控，也未新增带 `{Id}` 的远控 REST 端点（`POST /Sessions/{Id}/Command*`、`POST /Sessions/{Id}/Playing`、`POST /Sessions/{Id}/Playing/{Command}`、`POST /Sessions/{Id}/System/{Command}`）；既有 `POST /Sessions/Playing*` 仍只是客户端播放上报。后续若实现远控，需要先有可持久化的设备会话表并在握手/能力上报中携带可验证的 session 标识。
+- 生命周期：连接登记进入现有后台 worker 准入与等待；停机发送 `ServerShuttingDown` 并关闭，`WaitBackground` 可等待处理 handler 退出。客户端断开后由 hub 清理，不泄漏连接。
+- 回归测试：`internal/server/websocket_test.go`（真实 HTTP 升级、帧、鉴权、事件隔离、无写入不通知、凭据重验证、关停/断开清理、超限入站、URL 日志脱敏）；路由与 scope 冻结在 `api_contract_test.go`、`api_key_scope_test.go`。
 
 ## 5. 变更规则（v2）
 

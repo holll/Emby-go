@@ -80,8 +80,11 @@ async function openDetail(item) {
     const backdrop = embyImageURL(m, backdropKind, 1080);
     const backdropSrcset = backdrop ? `${embyImageURL(m, backdropKind, 540)} 1x, ${backdrop} 2x` : '';
     const actors = (m.People || []).filter(person => person.Type === 'Actor');
+    // Emby 影片详情专用作用域：维护详情等其它抽屉复用 .detail-* 时不继承这里的档案室样式。
+    const bare = !poster && !backdrop;
     document.querySelector('#detail-content').innerHTML = `
-      <div class="detail-hero">${backdrop ? `<img class="detail-backdrop" src="${esc(backdrop)}" srcset="${esc(backdropSrcset)}" alt="">` : ''}<div class="detail-hero-body">${poster ? `<img class="detail-poster" width="104" height="156" src="${esc(poster)}" srcset="${esc(posterSrcset)}" alt="">` : ''}<div class="detail-hero-text"><h2>${esc(m.Name)}</h2><p class="detail-sub">${esc([m.ProductionYear, fmtDuration((m.RunTimeTicks || 0) / 10000000), m.CommunityRating ? '★ ' + m.CommunityRating : ''].filter(Boolean).join(' · '))}</p></div></div></div><div class="detail-body">
+      <div class="emby-detail">
+      <div class="detail-hero${bare ? ' is-bare' : ''}">${backdrop ? `<img class="detail-backdrop" src="${esc(backdrop)}" srcset="${esc(backdropSrcset)}" alt="">` : ''}<div class="detail-hero-body">${poster ? `<img class="detail-poster" width="104" height="156" src="${esc(poster)}" srcset="${esc(posterSrcset)}" alt="">` : ''}<div class="detail-hero-text"><h2>${esc(m.Name)}</h2><p class="detail-sub">${esc([m.ProductionYear, fmtDuration((m.RunTimeTicks || 0) / 10000000), m.CommunityRating ? '★ ' + m.CommunityRating : ''].filter(Boolean).join(' · '))}</p></div></div></div><div class="detail-body">
       <div class="detail-actions"><button id="detail-play" class="btn btn-accent">${icon('play')}<span>播放</span></button><button id="detail-restart" class="btn" hidden>从头播放</button><button id="detail-favorite" class="btn"></button><button id="detail-played" class="btn"></button><button id="detail-like" class="btn"></button><button id="detail-dislike" class="btn"></button></div>
       ${me.is_admin ? '<button id="detail-maintenance" class="btn">维护与元数据编辑</button>' : ''}
       ${m.Overview ? `<section class="detail-section"><h3>简介</h3><p class="detail-plot">${esc(m.Overview)}</p></section>` : ''}
@@ -89,7 +92,7 @@ async function openDetail(item) {
       <div class="filters">${(collections.Items || []).map(collection => `<button class="pill" data-entity-key="collection" data-entity-value="${esc(collection.Id)}">合集：${esc(collection.Name)}</button>`).join('')}</div></section>
       <section class="detail-section"><h3>演员 <small>${actors.length}</small></h3><div class="avatar-grid">${actors.map(actor => `<button class="avatar-card" data-entity-key="person" data-entity-value="${esc(actor.Name)}">${actor.PrimaryImageTag ? `<img loading="lazy" src="/emby/Items/${encodeURIComponent(actor.Id)}/Images/Primary?maxWidth=200&tag=${encodeURIComponent(actor.PrimaryImageTag)}" alt="">` : `<span class="avatar-fallback">${esc(actor.Name.slice(0, 1))}</span>`}<small>${esc(actor.Name)}</small></button>`).join('')}</div></section>
       <section class="detail-section"><h3>媒体信息</h3>${(m.MediaSources || []).map(source => `<div class="detail-file"><strong>${esc(source.Name || m.Name)}</strong><span class="hint">${esc(fmtSize(source.Size))}</span>${streamTable(source.MediaStreams || [])}<p class="detail-path mono">${esc(source.Path || '')}</p></div>`).join('')}</section>
-      <section class="detail-section"><h3>文件与时间</h3><dl class="detail-meta">${detailMetaRow('源文件', m.Path)}${detailMetaRow('入库时间', fmtTime(m.DateCreated))}${detailMetaRow('最后修改', fmtTime(m.DateModified))}</dl></section></div>`;
+      <section class="detail-section"><h3>文件与时间</h3><dl class="detail-meta">${detailMetaRow('源文件', m.Path)}${detailMetaRow('入库时间', fmtTime(m.DateCreated))}${detailMetaRow('最后修改', fmtTime(m.DateModified))}</dl></section></div></div>`;
     const favorite = document.querySelector('#detail-favorite'), played = document.querySelector('#detail-played');
     const like = document.querySelector('#detail-like'), dislike = document.querySelector('#detail-dislike');
     const play = document.querySelector('#detail-play'), restart = document.querySelector('#detail-restart');

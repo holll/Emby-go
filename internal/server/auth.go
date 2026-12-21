@@ -167,6 +167,7 @@ func apiKeyScopeAllows(path string) bool {
 	segment, _, _ := strings.Cut(path, "/")
 	switch segment {
 	case "items", "users", "videos", "audio", "images", "system", "sessions",
+		"embywebsocket",
 		"branding", "displaypreferences", "search", "genres", "persons", "studios",
 		"library", "collections", "playlists", "artists", "shows", "episode", "mediasegments":
 		return true

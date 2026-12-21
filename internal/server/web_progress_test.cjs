@@ -144,6 +144,16 @@ test('task-specific titles and details remain distinct', () => {
 });
 
 
+test('scan discovery uses the shared scrape progress channel and retains the existing cancel action', () => {
+  const { els, render } = harness('scrape');
+  render({ running: true, kind: 'scan_discovery', scan_task_id: 27, total: 4, done: 1, current: 'new.strm' });
+  assert.equal(els.title.textContent, '正在自动刮削新媒体');
+  assert.equal(els.detail.textContent, '来源扫描 #27 · 当前 new.strm');
+  assert.equal(els.cancel.disabled, false);
+  render({ running: true, kind: 'scrape' });
+  assert.equal(els.cancel.disabled, false);
+});
+
 test('scrape and avatar cards share one observed execution channel', () => {
   const { els, render } = harness('scrape');
   for (const kind of ['scrape', 'scrape_avatars']) {

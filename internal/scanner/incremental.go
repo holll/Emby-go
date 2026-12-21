@@ -351,6 +351,7 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 			}
 		}
 		result.Added += commit.Added
+		result.AddedMissingNFOIDs = append(result.AddedMissingNFOIDs, commit.AddedMissingNFOIDs...)
 		result.AddedPending += commit.AddedPending
 		result.Updated += commit.Updated
 		oldSource, oldMaterials, comparable := strings.Cut(baseline, ":")

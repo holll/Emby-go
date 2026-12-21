@@ -50,7 +50,8 @@ type ApplyOptions struct {
 	Position *float64
 	// StillURLs overrides the upstream still list with trusted server-resolved URLs.
 	// Nil downloads all upstream stills; an explicit empty slice downloads none.
-	StillURLs []string
+	StillURLs  []string
+	CreateOnly bool // create a missing NFO but never update a path that appeared concurrently.
 }
 
 // ApplyResult 一次刮削的结果。
@@ -81,6 +82,11 @@ func (s *Scraper) Apply(ctx context.Context, movie store.Movie, info metatube.Mo
 	result.Number = info.Number
 	if err := ctx.Err(); err != nil {
 		return result, err
+	}
+	if opts.CreateOnly {
+		if exists, err := existingMovieSidecar(movie); exists || err != nil {
+			return result, err
+		}
 	}
 
 	title, plot, translated := s.translateFields(ctx, info)
@@ -171,9 +177,19 @@ func (s *Scraper) Apply(ctx context.Context, movie store.Movie, info metatube.Mo
 	if hasMark {
 		currentMarks = []string{mark.Tag}
 	}
-	path, owned, err := writeNFO(movie, fields, currentMarks)
+	var path string
+	var owned []string
+	var err error
+	if opts.CreateOnly {
+		path, owned, err = writeNFOCreateOnly(movie, fields, currentMarks)
+	} else {
+		path, owned, err = writeNFO(movie, fields, currentMarks)
+	}
 	if err != nil {
 		return result, err
+	}
+	if opts.CreateOnly && path == "" {
+		return result, nil
 	}
 	result.NFOPath = path
 	// NFO 已提交，先记下实际归属再检查取消，避免后续重扫或取消漏记已提交的标签。
@@ -577,6 +593,48 @@ func splitReleaseDate(raw string) (string, int) {
 		return "", 0
 	}
 	return parsed.Format("2006-01-02"), parsed.Year()
+}
+
+// existingMovieSidecar checks the scanner's grouped sidecar names without parsing them.
+// A malformed file or dangling link also belongs to the external writer, not discovery.
+func existingMovieSidecar(movie store.Movie) (bool, error) {
+	paths := []string{nfo.SidecarPath(movie.SourcePath, false)}
+	if path := strings.TrimSpace(movie.NFOPath); path != "" && path != paths[0] {
+		paths = append(paths, path)
+	}
+	if len(movie.AdditionalParts) != 0 {
+		paths = append(paths, nfo.SidecarPath(movie.SourcePath, true))
+		for _, part := range movie.AdditionalParts {
+			paths = append(paths, nfo.SidecarPath(part, false))
+		}
+	}
+	for _, path := range paths {
+		_, err := os.Lstat(path)
+		if !errors.Is(err, os.ErrNotExist) {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+func writeNFOCreateOnly(movie store.Movie, fields nfo.ScrapeFields, current []string) (string, []string, error) {
+	// Artwork downloads may have given an external writer time to add a per-part
+	// sidecar. The atomic create below still handles races on the output path itself.
+	if exists, err := existingMovieSidecar(movie); exists || err != nil {
+		return "", nil, err
+	}
+	path := strings.TrimSpace(movie.NFOPath)
+	if path == "" {
+		path = nfo.SidecarPath(movie.SourcePath, len(movie.AdditionalParts) > 0)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", nil, err
+	}
+	owned, written, err := nfo.UpdateScrapedCreateOnlyWithAutoMarks(path, fields, movie.AutoMarks, current)
+	if !written {
+		path = ""
+	}
+	return path, owned, err
 }
 
 // writeNFO 走标签级更新器写盘。NFO 位置以影片已登记的 NFOPath 为准；

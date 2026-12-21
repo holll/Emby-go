@@ -186,7 +186,7 @@ func (a *App) runScheduledScan(task scheduler.Task) error {
 	slog.Info("计划任务扫描开始", "task", task.Name, "type", task.Type, "scope", scope,
 		"mode", string(mode), "incremental_marker", marker.Path != "")
 	taskID := a.startTask(task.Type)
-	result, err := a.scanLibraries(libraryID, taskID, mode, false, marker)
+	result, err := a.scanLibrariesWithDiscovery(libraryID, taskID, mode, false, task.Type == "scan", marker)
 	if errors.Is(err, errScanBusy) {
 		a.finishTaskBusy(taskID, err.Error())
 		slog.Info("计划任务扫描跳过", "task", task.Name, "type", task.Type, "scope", scope,

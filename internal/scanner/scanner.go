@@ -39,8 +39,16 @@ type UpdateReasons struct {
 	UnknownUpdated   int `json:"unknown_updated,omitempty"`
 }
 
+type AutoScrapeResult struct {
+	Status         string `json:"status"`
+	CandidateCount int    `json:"candidate_count"`
+	TaskID         int64  `json:"task_id,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
 type Result struct {
 	UpdateReasons
+	AutoScrape *AutoScrapeResult `json:"auto_scrape,omitempty"`
 
 	LibraryResults []LibraryResult `json:"library_results,omitempty"`
 	AddedPending   int             `json:"added_pending,omitempty"`
@@ -69,6 +77,8 @@ type Result struct {
 	IndexedSources []string `json:"-"`
 	// RefreshTags are scan-committed NFO/image paths whose cached tags may be stale.
 	RefreshTags []string `json:"-"`
+	// AddedMissingNFOIDs are rows first created without an NFO by committed scan groups.
+	AddedMissingNFOIDs []int64 `json:"-"`
 }
 
 type candidate struct {

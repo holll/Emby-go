@@ -1554,9 +1554,10 @@ func (a *App) applyPlaybackEvent(c *gin.Context, req playbackEventRequest, kind 
 	// start/progress/stopped 都进同一事务；重复 Stopped 与停止后的迟到心跳
 	// 不会再改计数或覆盖停止标记，也不能靠重放同一位置来回滚 play_count。
 	isStopped := kind == store.PlaybackStopped
+	userID := a.currentUserID(c)
 	result, err := a.db.RecordPlaybackEvent(store.PlaybackEvent{
 		SessionKey:    req.PlaySessionId,
-		UserID:        a.currentUserID(c),
+		UserID:        userID,
 		MovieID:       id,
 		DeviceID:      req.DeviceId,
 		Kind:          kind,
@@ -1574,6 +1575,9 @@ func (a *App) applyPlaybackEvent(c *gin.Context, req playbackEventRequest, kind 
 	// The playback transaction has committed. A later cache-version failure must
 	// not suppress an accepted stop that cannot be replayed as a new event.
 	if result.Accepted {
+		if data, err := a.db.DataUser(userID, id); err == nil {
+			a.notifyUserDataChanged(userID, id, data)
+		}
 		a.notifyPlaybackWebhook(c, movie, kind, req.EventName, req.PlaySessionId, req.DeviceId, req.PositionTicks, req.IsPaused)
 	}
 	// 进度心跳（Progress）几秒一次，若每次都 BumpVersion，列表/实体/详情/相似缓存
@@ -1604,10 +1608,19 @@ func (a *App) setPlayed(c *gin.Context, played bool) {
 		apiError(c, http.StatusNotFound, "not found")
 		return
 	}
-	data, err := a.db.SetIndexedPlayedDataForUser(a.currentUserID(c), id, played)
+	userID := a.currentUserID(c)
+	before, err := a.db.DataUser(userID, id)
 	if err != nil {
 		userDataWriteError(c, err)
 		return
+	}
+	data, err := a.db.SetIndexedPlayedDataForUser(userID, id, played)
+	if err != nil {
+		userDataWriteError(c, err)
+		return
+	}
+	if data.Played != before.Played {
+		a.notifyUserDataChanged(userID, id, data)
 	}
 	name := "item.markunplayed"
 	if played {

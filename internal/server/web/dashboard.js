@@ -38,14 +38,15 @@
     const y = value => top + height - value / max * height;
     const grid = (size < 400 ? [0, 1] : [0, 0.5, 1]).map(ratio => `<line class="dash-gridline" x1="${left}" x2="${left + width}" y1="${y(max * ratio)}" y2="${y(max * ratio)}"/><text class="dash-axis" x="${left - 8}" y="${y(max * ratio) + 4}" text-anchor="end">${escape(new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 }).format(max * ratio))}</text>`).join('');
     const paths = lines.map(line => {
+      const valid = points.map(point => point.observed && finite(point[line.key]));
       let drawing = false;
       const path = points.map((point, index) => {
         const value = point[line.key];
-        if (!point.observed || !finite(value)) { drawing = false; return ''; }
+        if (!valid[index]) { drawing = false; return ''; }
         const command = `${drawing ? 'L' : 'M'}${x(index).toFixed(2)},${y(value).toFixed(2)}`;
         drawing = true; return command;
       }).join(' ');
-      const dots = points.map((point, index) => point.observed && finite(point[line.key]) ? `<circle class="dash-line-${line.tone}" cx="${x(index).toFixed(2)}" cy="${y(point[line.key]).toFixed(2)}" r="2.5"/>` : '').join('');
+      const dots = points.map((point, index) => valid[index] ? `<circle class="dash-line-${line.tone}${!valid[index - 1] && !valid[index + 1] ? ' dash-point-isolated' : ''}" cx="${x(index).toFixed(2)}" cy="${y(point[line.key]).toFixed(2)}" r="2.5"/>` : '').join('');
       return `<path class="dash-line dash-line-${line.tone}${line.dashed ? ' dash-dashed' : ''}" d="${path}"/>${dots}`;
     }).join('');
     return `<svg viewBox="0 0 ${size} 210" role="img" aria-label="${escape(label)}"><title>${escape(label)}；横轴为分钟，纵轴单位${escape(unit)}。完整数值见下方数据表。</title>${grid}${paths}<text class="dash-axis" x="${left}" y="199">${escape(clock(points[0]?.start))}</text><text class="dash-axis" x="${left + width}" y="199" text-anchor="end">${escape(clock(points[points.length - 1]?.start))}</text></svg>`;
@@ -64,7 +65,7 @@
       <div class="dash-tabs" role="tablist" aria-label="总览分区" data-dash="tabs">
         ${[['live', '现场'], ['media', '媒体'], ['trends', '趋势'], ['services', '服务']].map(([key, label], index) => `<button type="button" role="tab" id="dash-tab-${key}" aria-controls="dash-panel-${key}" aria-selected="${index === 0}" tabindex="${index === 0 ? 0 : -1}">${label}</button>`).join('')}
       </div>
-      <div class="dash-panel" id="dash-panel-live" role="tabpanel" aria-labelledby="dash-tab-live" tabindex="0">
+      <div class="dash-panel dash-live" id="dash-panel-live" role="tabpanel" aria-labelledby="dash-tab-live" tabindex="0">
       <section class="dash-card" aria-labelledby="overview-sessions-title">
         <div class="dash-panel-head"><h2 id="overview-sessions-title">正在播放</h2></div>
         <div id="overview-sessions" aria-live="polite">正在读取播放会话…</div>
@@ -82,7 +83,7 @@
       <div class="dash-panel" id="dash-panel-media" role="tabpanel" aria-labelledby="dash-tab-media" tabindex="0" hidden>
       <section class="dash-card" aria-labelledby="overview-archive-title"><div class="dash-panel-head"><h2 id="overview-archive-title">媒体档案</h2><a href="#items">查看媒体墙 →</a></div><div class="dash-media" data-dash="media">尚未收到数据</div><p class="dash-note" data-dash="media-updated">媒体摘要最多缓存 15 秒；NFO 是元数据真源。</p></section>
       <section class="dash-card" aria-labelledby="overview-libraries-title">
-        <div class="dash-panel-head"><h2 id="overview-libraries-title">媒体库状态</h2><a href="#libraries">管理媒体库 →</a></div>
+        <div class="dash-panel-head"><h2 id="overview-libraries-title">媒体库状态</h2><a href="#settings-libraries">管理媒体库 →</a></div>
         <div class="dash-library-foot"><p id="overview-scan" class="dash-note" role="status"></p><button type="button" id="overview-library-refresh" class="btn">刷新库状态</button></div>
         <div id="overview-library-list" aria-live="polite">正在读取媒体库…</div>
       </section>
@@ -146,6 +147,7 @@
     }));
     function patch(data) {
       snapshot = data;
+      root.dataset.dashWindow = String(data.window_minutes);
       text('p95', latency(data.requests.p95_ms, data.requests.p95_overflow));
       text('p95-note', data.requests.total === 0 ? '窗口内暂无延迟样本' : '直方图桶上界估计 · 非平均值');
       text('requests', count(data.requests.total)); text('requests-note', `${decimal(data.requests.rate_per_second)} 次 / 秒 · 实际采样 ${decimal(data.requests.sampled_seconds)} 秒`);

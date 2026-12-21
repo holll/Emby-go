@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"emby-go/internal/metatube"
 	"emby-go/internal/nfo"
 	"emby-go/internal/scanner"
 	"emby-go/internal/store"
@@ -86,6 +87,55 @@ func TestWriteNFOKeepsRegisteredPath(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "GOPJ-559.nfo")); !os.IsNotExist(err) {
 		t.Fatalf("unexpected migration: %v", err)
+	}
+}
+
+func TestCreateOnlyApplySkipsLateStackedSidecarBeforeImages(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "ABF-020-CD1.strm")
+	part := filepath.Join(dir, "ABF-020-CD2.strm")
+	lateSidecar := nfo.SidecarPath(part, false)
+	original := []byte("<movie><title>External</title><custom>keep</custom></movie>")
+	if err := os.WriteFile(lateSidecar, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	movie := store.Movie{SourcePath: source, AdditionalParts: []string{part}, OutputDir: dir}
+	result, err := New(Config{DownloadImages: true}, nil).Apply(context.Background(), movie, metatube.MovieInfo{
+		Title: "MetaTube", BigCoverURL: "http://127.0.0.1:1/poster", PreviewImages: []string{"http://127.0.0.1:1/backdrop"},
+	}, ApplyOptions{CreateOnly: true, Overwrite: true})
+	if err != nil || result.NFOPath != "" || len(result.Images) != 0 {
+		t.Fatalf("late sidecar should skip before writes: result=%+v err=%v", result, err)
+	}
+	got, err := os.ReadFile(lateSidecar)
+	if err != nil || string(got) != string(original) {
+		t.Fatalf("late sidecar changed: data=%s err=%v", got, err)
+	}
+	if _, err := os.Stat(nfo.SidecarPath(source, true)); !os.IsNotExist(err) {
+		t.Fatalf("new shared sidecar shadows existing per-part NFO: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "poster.webp")); !os.IsNotExist(err) {
+		t.Fatalf("image download ran despite existing NFO: %v", err)
+	}
+}
+
+func TestWriteNFOCreateOnlyPreservesLateSidecar(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ABF-019.nfo")
+	movie := store.Movie{SourcePath: filepath.Join(dir, "ABF-019.strm")}
+	lateSidecar := []byte("<movie><title>Added externally after scan</title><custom>keep</custom></movie>")
+	if err := os.WriteFile(path, lateSidecar, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	written, _, err := writeNFOCreateOnly(movie, nfo.ScrapeFields{Title: "MetaTube overwrite"}, nil)
+	if err != nil || written != "" {
+		t.Fatalf("late sidecar must not be claimed: path=%q err=%v", written, err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(lateSidecar) {
+		t.Fatalf("late sidecar changed: %s", got)
 	}
 }
 

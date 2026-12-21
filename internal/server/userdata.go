@@ -79,10 +79,19 @@ func (a *App) favoriteItem(c *gin.Context, favorite bool) {
 		apiError(c, http.StatusNotFound, "not found")
 		return
 	}
-	data, err := a.db.SetIndexedFavoriteDataForUser(a.currentUserID(c), id, favorite)
+	userID := a.currentUserID(c)
+	before, err := a.db.DataUser(userID, id)
 	if err != nil {
 		userDataWriteError(c, err)
 		return
+	}
+	data, err := a.db.SetIndexedFavoriteDataForUser(userID, id, favorite)
+	if err != nil {
+		userDataWriteError(c, err)
+		return
+	}
+	if data.IsFavorite != before.IsFavorite {
+		a.notifyUserDataChanged(userID, id, data)
 	}
 	a.notifyMovieDataWebhook(c, "item.rate", movie, userDataDTO(data))
 	c.JSON(http.StatusOK, a.userDataJSON(id, data))
@@ -105,10 +114,19 @@ func (a *App) rateItem(c *gin.Context, likes int) {
 		apiError(c, http.StatusNotFound, "not found")
 		return
 	}
-	data, err := a.db.SetIndexedLikesDataForUser(a.currentUserID(c), id, likes)
+	userID := a.currentUserID(c)
+	before, err := a.db.DataUser(userID, id)
 	if err != nil {
 		userDataWriteError(c, err)
 		return
+	}
+	data, err := a.db.SetIndexedLikesDataForUser(userID, id, likes)
+	if err != nil {
+		userDataWriteError(c, err)
+		return
+	}
+	if data.Likes != before.Likes {
+		a.notifyUserDataChanged(userID, id, data)
 	}
 	name := "item.rate"
 	if likes == 0 {
@@ -180,12 +198,14 @@ func (a *App) itemUserData(c *gin.Context) {
 			userDataWriteError(c, err)
 			return
 		}
+		a.notifyUserDataChanged(userID, id, data)
 	}
 	if body.IsFavorite != nil && *body.IsFavorite != data.IsFavorite {
 		if data, err = a.db.SetIndexedFavoriteDataForUser(userID, id, *body.IsFavorite); err != nil {
 			userDataWriteError(c, err)
 			return
 		}
+		a.notifyUserDataChanged(userID, id, data)
 	}
 	// Likes（3.x 布尔）优先于 Rating（4.x 数值）；两者都不给就不动评分。
 	likes := 0
@@ -207,6 +227,7 @@ func (a *App) itemUserData(c *gin.Context) {
 			userDataWriteError(c, err)
 			return
 		}
+		a.notifyUserDataChanged(userID, id, data)
 	}
 	c.Status(http.StatusOK)
 }

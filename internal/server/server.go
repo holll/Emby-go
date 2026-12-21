@@ -42,6 +42,7 @@ type App struct {
 	router            *gin.Engine
 	cache             cache.Cache
 	webhook           *webhook.Dispatcher
+	ws                *wsHub
 	webhookMu         sync.RWMutex // immutable dispatcher/config snapshots; never held during HTTP delivery
 	webhookUpdateMu   sync.Mutex   // serialize persistent saves with shutdown
 	webhookConfig     config.WebhookConfig
@@ -390,7 +391,7 @@ func newApp(cfg config.Config, cacheStore cache.Cache) (*App, error) {
 		return nil, fmt.Errorf("load IP block rules: %w", err)
 	}
 	a := &App{
-		cfg: cfg, db: db, cache: cacheStore, webhook: notifier, webhookConfig: effectiveWebhook,
+		cfg: cfg, db: db, cache: cacheStore, webhook: notifier, ws: newWSHub(), webhookConfig: effectiveWebhook,
 		webhookTargets: targetSpecs, webhookMulti: multiTarget, cacheBackend: cacheBackend, cacheOnline: cacheOnline,
 		logRetentionDays: retentionDays, applyLogRetention: logging.SetRetentionDays,
 		tags: make(map[string]tagEntry), nfos: make(map[string]nfoCacheEntry),
@@ -572,6 +573,9 @@ func (a *App) BeginShutdown() {
 	a.shutdownOnce.Do(func() {
 		a.ready.Store(false)
 		a.stopWorkerAdmission()
+		// WebSocket 连接必须先收到真实停机的 ServerShuttingDown 并退出读循环，
+		// 否则 joinBackground 会等不到它们的 worker 登记释放。
+		a.ws.shutdown()
 		if a.sched != nil {
 			done := a.sched.Stop()
 			a.schedMu.Lock()
@@ -708,6 +712,8 @@ func (a *App) routes() {
 	// noStore 必须先于 requireAuth：鉴权失败会 Abort，后面的中间件不再执行。
 	admin := r.Group("/api/admin", noStore, a.requireAuth, a.requireAdmin, a.auditAdminAction)
 	admin.GET("/libraries", a.adminLibraries)
+	admin.GET("/libraries/:id/auto-scrape", a.adminLibraryAutoScrape)
+	admin.PUT("/libraries/:id/auto-scrape", a.adminSetLibraryAutoScrape)
 	// R1：认证防护的可观测与受保护应急解锁；解锁需交互会话 + 当前密码再认证。
 	admin.GET("/security/auth-limits", a.adminAuthLimits)
 	admin.GET("/security/ip-blocklist", a.adminIPBlocklist)
@@ -951,6 +957,7 @@ func (a *App) embyRoutes() []embyRoute {
 		{"DELETE", "/Users/:uid/PlayingItems/:id", true, a.playingItems},
 		// B 组：需要新查询或新聚合的端点（见 API-CONTRACT §4.21）。
 		{"GET", "/Sessions", true, a.sessions},
+		{"GET", "/embywebsocket", true, a.embyWebSocket},
 		{"GET", "/Auth/Keys", true, a.apiKeys},
 		{"POST", "/Auth/Keys", true, a.createAPIKey},
 		{"DELETE", "/Auth/Keys/:key", true, a.deleteAPIKey},

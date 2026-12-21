@@ -23,10 +23,22 @@ func requestLogFormatter(p gin.LogFormatterParams) string {
 // Prefer the original request target so escaped paths, query order and an empty
 // trailing query remain intact. Constructed requests may only have a URL.
 func requestURI(r *http.Request) string {
+	// WebSocket 握手把凭据放在 query（api_key），日志只保留路径。
+	if isEmbyWebSocketPath(r.URL.Path) {
+		return r.URL.EscapedPath()
+	}
 	if r.RequestURI != "" {
 		return r.RequestURI
 	}
 	return r.URL.RequestURI()
+}
+
+func isEmbyWebSocketPath(path string) bool {
+	switch strings.ToLower(path) {
+	case "/embywebsocket", "/emby/embywebsocket":
+		return true
+	}
+	return false
 }
 
 func diagnosticMethod(method string) string {

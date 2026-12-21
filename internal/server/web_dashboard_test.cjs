@@ -26,7 +26,7 @@ function fixture(api, { hidden = false, requestFullscreen } = {}) {
   let now = 0, nextTimer = 1, identity = true;
   const timers = new Map(), calls = [];
   const classList = () => { const values = new Set(); return { toggle(name, on) { if (on === undefined ? !values.has(name) : on) values.add(name); else values.delete(name); }, contains: name => values.has(name) }; };
-  const makeNode = () => ({ textContent: '', innerHTML: '', disabled: false, listeners: new Map(), classList: classList(),
+  const makeNode = () => ({ textContent: '', innerHTML: '', disabled: false, listeners: new Map(), classList: classList(), dataset: {},
     addEventListener(type, fn) { this.listeners.set(type, fn); }, setAttribute(name, value) { this[name] = value; }, focus() { this.focused = true; } });
   const nodes = new Map();
   const node = name => { if (!nodes.has(name)) nodes.set(name, makeNode()); return nodes.get(name); };
@@ -59,6 +59,8 @@ test('dashboard格式验证、无样本/溢出及断线图不把未知值绘制�
   const points = [snapshot().series[0], { ...snapshot().series[1], observed: false, p95_ms: null }, snapshot().series[2]];
   const html = tools.chart(points, [{ key: 'p95_ms', tone: 'cyan' }], '毫秒', '<script>bad</script>');
   assert.match(html, /role="img"/); assert.equal((html.match(/M\d/g) || []).length, 2); assert.doesNotMatch(html, /<script>/); assert.match(html, /&lt;script&gt;/);
+  assert.equal((html.match(/dash-point-isolated/g) || []).length, 2, 'points without a valid neighbor are marked isolated');
+  assert.doesNotMatch(tools.chart(snapshot().series.slice(0, 3), [{ key: 'p95_ms', tone: 'cyan' }], '毫秒', '连续样本'), /dash-point-isolated/);
   assert.match(tools.chart(points.map(point => ({ ...point, p95_ms: null })), [{ key: 'p95_ms', tone: 'cyan' }], '毫秒', '无样本'), /暂无延迟样本/);
   env.stop();
 });
@@ -70,6 +72,7 @@ test('首页初始不伪造零，成功局部更新数值/图/表而不重建外
   const shell = env.host.innerHTML; resolve(snapshot()); await flush();
   assert.equal(env.node('p95').textContent, '50'); assert.equal(env.node('heap').textContent, '2'); assert.equal(env.node('requests').textContent, '45');
   assert.match(env.node('traffic').innerHTML, /<svg/); assert.match(env.node('samples').innerHTML, /<tr>/); assert.equal(env.host.innerHTML, shell);
+  assert.equal(env.root.dataset.dashWindow, '15', 'rendered snapshot window is exposed for narrow marker rules');
   assert.match(env.host.innerHTML, /JSON 控制面/); assert.match(env.host.innerHTML, /非进程 RSS/); assert.match(env.host.innerHTML, /桶上界/);
   assert.equal(env.root.classList.contains('is-stale'), false); env.stop();
 });

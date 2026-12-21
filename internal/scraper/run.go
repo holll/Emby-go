@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -52,8 +54,10 @@ const (
 type RunOptions struct {
 	LibraryID   int64
 	OnlyMissing bool
-	Limit       int
-	Overwrite   bool
+	// MovieIDs restricts execution to explicit committed candidates, used by scan discovery.
+	MovieIDs  []int64
+	Limit     int
+	Overwrite bool
 	// RefreshPerMovie 为真时每部写完立即单文件重扫（单条路径）；批量为假，由调用方按落盘结果刷新。
 	RefreshPerMovie bool
 	// OnProgress 每次处理完一部回调一次（可为 nil），同一轮先交付 OnProgress 再交付 OnItem，回调之间不并发。
@@ -72,6 +76,9 @@ func (s *Scraper) Run(ctx context.Context, opts RunOptions) (Progress, error) {
 	}
 	if s.store == nil {
 		return Progress{}, errors.New("缺少存储，无法读取刮削候选")
+	}
+	if opts.MovieIDs != nil {
+		return s.runMovieIDs(ctx, opts)
 	}
 	total, err := s.store.CountMoviesForScrape(opts.LibraryID, opts.OnlyMissing)
 	if err != nil {
@@ -103,6 +110,50 @@ func (s *Scraper) Run(ctx context.Context, opts RunOptions) (Progress, error) {
 		s.runMoviesInto(ctx, movies, opts, st)
 		afterID = movies[len(movies)-1].ID
 		if st.aborted.Load() || ctx.Err() != nil {
+			break
+		}
+	}
+	final := st.snapshot()
+	if st.aborted.Load() {
+		return final, errors.Join(ctx.Err(), fmt.Errorf("连续 %d 条刮削失败，疑似 MetaTube 不可达或 token 失效，任务已提前中止（已处理 %d/%d）",
+			MaxConsecutiveFailures, final.Done, final.Total))
+	}
+	if err := ctx.Err(); err != nil {
+		return final, err
+	}
+	return final, nil
+}
+
+// runMovieIDs runs only explicit scan-committed candidates.
+func (s *Scraper) runMovieIDs(ctx context.Context, opts RunOptions) (Progress, error) {
+	ids := append([]int64(nil), opts.MovieIDs...)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	st := &runState{}
+	selected := 0
+	for start := 0; start < len(ids); start += scrapeBatchSize {
+		end := min(start+scrapeBatchSize, len(ids))
+		moviesByID, err := s.store.MoviesByIDs(ids[start:end])
+		if err != nil {
+			return st.snapshot(), err
+		}
+		movies := make([]store.Movie, 0, end-start)
+		for _, id := range ids[start:end] {
+			movie, ok := moviesByID[id]
+			if !ok || movie.NFOPath != "" || strings.HasPrefix(movie.LastScrapeError, store.ScanNFONotePrefix) {
+				continue
+			}
+			movies = append(movies, movie)
+		}
+		if opts.Limit > 0 && len(movies) > opts.Limit-selected {
+			movies = movies[:max(0, opts.Limit-selected)]
+		}
+		selected += len(movies)
+		st.mu.Lock()
+		st.progress.Total = selected
+		st.mu.Unlock()
+		s.runMoviesInto(ctx, movies, opts, st)
+		if st.aborted.Load() || ctx.Err() != nil || (opts.Limit > 0 && st.snapshot().Done >= opts.Limit) {
 			break
 		}
 	}
@@ -254,12 +305,16 @@ func (s *Scraper) applyScrapeChoice(ctx context.Context, movie store.Movie, resu
 
 	applied, err := s.Apply(ctx, movie, info, ApplyOptions{
 		Provider: chosen.Provider, ID: chosen.ID, Position: position,
-		Overwrite: opts.Overwrite, Refresh: opts.RefreshPerMovie,
+		Overwrite: opts.Overwrite, Refresh: opts.RefreshPerMovie, CreateOnly: opts.MovieIDs != nil,
 	})
 	result.Images, result.NFOPath = applied.Images, applied.NFOPath
 	result.LibraryID, result.SourcePath = movie.LibraryID, movie.SourcePath
 	if err != nil {
 		return s.recordFailure(movie, result, err, "写入失败")
+	}
+	if opts.MovieIDs != nil && applied.NFOPath == "" {
+		result.Status, result.Reason = StatusSkipped, "NFO 已存在，本次未改写"
+		return result
 	}
 	result.Status = StatusSuccess
 	if applied.AutoMarksError != "" {

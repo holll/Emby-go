@@ -62,7 +62,7 @@ with sync_playwright() as p:
                 asset = (web / path.removeprefix('/web/')).resolve()
                 if web in asset.parents and asset.is_file():
                     route.fulfill(content_type=mimetypes.guess_type(str(asset))[0] or 'application/octet-stream', body=asset.read_bytes()); return
-            if path == '/Users/Me':
+            if path in ['/Users/Me', '/emby/Users/Me']:
                 reply(route, {'Name':'offline-admin','Policy':{'IsAdministrator':True}}); return
             if path.startswith('/api/admin/'):
                 name = path.removeprefix('/api/admin')
@@ -83,6 +83,7 @@ with sync_playwright() as p:
                     '/security/ip-blocklist': {'items':[], 'max_rules':256,'client_ip':'127.0.0.1','total_blocked':0},
                     '/logs/settings': {'retention_days':7,'config_etag':'fixture'},
                     '/image-cache/settings': {'max_bytes':1073741824,'config_etag':'fixture'},
+                    '/collection-cover/settings': {'auto':False}, '/library-cover/settings': {'auto':False},
                     '/webhook/targets': {'targets':[],'multi_target':True,'config_etag':'fixture'},
                     '/webhook/deliveries': {'items':[]},
                     '/scan/progress': {'running':False}, '/update': {'current_version':'fixture','enabled':False}
@@ -105,11 +106,15 @@ with sync_playwright() as p:
         page.goto('https://nov10.invalid/admin#libraries')
         expect(page.locator('.library-card')).to_have_count(3)
         geometry('libraries')
+        expect(page.locator('[data-lib-scan]').first).to_be_visible()
+        expect(page.locator('[data-lib-sprites]')).to_have_count(0)
+        page.evaluate('location.hash="settings-libraries"')
+        expect(page.locator('[data-settings-category="libraries"]')).to_have_attribute('aria-pressed', 'true')
         keyboard_activate('[data-lib-add]')
         expect(page.locator('#lib-name')).to_be_focused()
         trigger = page.locator('[data-lib-sprites]').first
         trigger.focus(); page.keyboard.press('Tab')
-        expect(page.locator('[data-lib-scan]').first).to_be_focused()
+        expect(page.locator('[data-lib-delete]').first).to_be_focused()
         page.keyboard.press('Shift+Tab'); expect(trigger).to_be_focused()
         page.keyboard.press('Enter')
         expect(page.locator('#library-sprite-settings')).to_be_visible()
@@ -163,10 +168,20 @@ with sync_playwright() as p:
         expect(page.locator('#key-rotate-reason')).to_have_value('offline fixture')
         geometry('rotation')
         page.evaluate('location.hash="firewall"')
+        page.evaluate("document.querySelectorAll('#toasts .toast button').forEach(button=>button.click())")
+        page.wait_for_function("!document.querySelector('#toasts .toast')", timeout=10000)
         expect(page.locator('#firewall-login-body')).to_contain_text('login-0')
         expect(page.locator('#firewall-play-body')).to_contain_text('play-0')
+        expect(page.locator('.firewall-tabs [role="tab"]')).to_have_count(3)
+        assert page.locator('.firewall-tabs [role="tab"]').evaluate_all('(tabs)=>new Set(tabs.map(t=>Math.round(t.getBoundingClientRect().top))).size') == 1
+        expect(page.locator('#firewall-tab-blocklist')).to_have_attribute('aria-selected', 'true')
+        expect(page.locator('#firewall-panel-blocklist')).to_be_visible()
+        expect(page.locator('#firewall-panel-login')).to_be_hidden()
         state['hold_lists'] = True
         for kind in ['login','play']:
+            page.locator('#firewall-tab-'+kind).click()
+            expect(page.locator('#firewall-panel-'+kind)).to_be_visible()
+            expect(page.locator('#firewall-tab-'+kind)).to_have_attribute('aria-selected', 'true')
             next_button = '#firewall-'+kind+'-body [data-page-step="1"]'
             keyboard_activate(next_button); page.wait_for_function('true')
             keyboard_activate(next_button)
@@ -183,6 +198,7 @@ with sync_playwright() as p:
             expect(body).to_contain_text('latest-third'); expect(body).to_contain_text('第 3 / 4 页')
             assert not held
         state['hold_lists'] = False
+        page.locator('#firewall-tab-login').click()
         page.locator('#firewall-login-ip').fill('192.0.2.1')
         page.locator('#firewall-login-result').select_option('failed')
         page.locator('#firewall-login-ip').press('Enter')

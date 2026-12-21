@@ -110,36 +110,47 @@
 .dashboard .dash-runtime dt, .dashboard .dash-fields dt { color: var(--dash-muted); }
 .dashboard .dash-runtime dd, .dashboard .dash-fields dd { margin: 0; }
 .dashboard .dash-runtime dd, .dashboard .dash-library-list strong { font-variant-numeric: tabular-nums; }
+.dashboard .dash-media strong, .dashboard .dash-update, .dashboard [data-dash="media-updated"], .dashboard [data-dash="uptime"], .dashboard #overview-scan { font-variant-numeric: tabular-nums; }
 .dashboard .dash-library-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 222px), 1fr)); gap: 0 var(--space-20); list-style: none; padding: 0; margin: 0 0 var(--space-8); }
 .dashboard .dash-library-list li { min-width: 0; padding: var(--space-10) 0; border-bottom: 1px solid var(--dash-line); }
 .dashboard .dash-library-list li > span { min-width: 0; flex: 1 1 80px; }
 .dashboard .dash-library-list strong { flex-shrink: 0; }
 .dashboard .dash-library-foot { margin-bottom: var(--space-12); }
 .dashboard .dash-service-cards { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-16); align-items: start; min-width: 0; }
+/* 现场：三段档案行。外层只留一个框，段与段用分隔线；正在播放与任务并列，活动整行。 */
+.dashboard .dash-live { counter-reset: live-row; gap: 0; align-items: stretch; background: var(--dash-panel); border: 1px solid var(--dash-line); border-radius: var(--radius); }
+.dashboard .dash-live > .dash-card { padding: var(--space-14) var(--space-16) var(--space-10); background: transparent; border: 0; border-radius: 0; }
+.dashboard .dash-live > .dash-card + .dash-card { border-top: 1px solid var(--dash-line); }
+.dashboard .dash-live .dash-panel-head { align-items: center; min-height: 44px; margin-bottom: var(--space-2); padding-bottom: 0; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+.dashboard .dash-live .dash-panel-head h2 { display: flex; align-items: baseline; gap: var(--space-8); min-width: 0; font-size: var(--text-16); font-weight: 700; letter-spacing: .01em; }
+.dashboard .dash-live > .dash-card .dash-panel-head h2::before { counter-increment: live-row; content: "0" counter(live-row); color: var(--dash-muted); font: 600 var(--text-11)/1 var(--font-mono); letter-spacing: .12em; }
+.dashboard .dash-live .dash-panel-head a { display: inline-flex; align-items: center; min-height: 44px; font-size: var(--text-12); flex-shrink: 0; }
+.dashboard .dash-live :is(.dash-session-list, .dash-task-list, .dash-activity-list) { display: grid; gap: 0; list-style: none; padding: 0; margin: 0; }
+.dashboard .dash-live :is(.dash-session-list, .dash-task-list, .dash-activity-list) > li { border-bottom: 1px solid rgba(255, 255, 255, 0.07); }
+.dashboard .dash-live :is(.dash-session-list, .dash-task-list, .dash-activity-list) > li:last-child { border-bottom: 0; }
 /* 正在播放会话：与 Emby 控制台一致，一行一个会话，海报+标题+用户/进度+进度条。 */
-.dashboard .dash-session-list { display: grid; gap: var(--space-8); list-style: none; padding: 0; margin: 0; }
-.dashboard .dash-session { display: flex; align-items: center; gap: var(--space-12); width: 100%; padding: var(--space-8); border: 1px solid var(--dash-line); border-radius: var(--radius-xs); background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.dashboard .dash-session:hover { border-color: var(--blue-line); }
-.dashboard .dash-session:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.dashboard .dash-session-poster { width: 40px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 4px; background: var(--panel-2); flex-shrink: 0; }
-.dashboard .dash-session-poster.is-empty { display: block; border: 1px solid var(--dash-line); }
-.dashboard .dash-session-body { display: grid; gap: 2px; min-width: 0; flex: 1; }
-.dashboard .dash-session-body strong { font-size: var(--text-13); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dashboard .dash-session-body small { color: var(--dash-muted); font-size: var(--text-12); font-variant-numeric: tabular-nums; }
-.dashboard .dash-session-progress { display: block; height: 4px; margin-top: var(--space-4); border-radius: 2px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
-.dashboard .dash-session-progress i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.dashboard .dash-live .dash-session { display: flex; align-items: center; gap: var(--space-12); width: 100%; padding: var(--space-10) var(--space-8); border: 0; border-radius: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.dashboard .dash-live .dash-session:hover { background: var(--surface-hover); }
+.dashboard .dash-live .dash-session:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.dashboard .dash-live .dash-session-poster { width: 40px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 3px; background: var(--panel-2); flex-shrink: 0; }
+.dashboard .dash-live .dash-session-poster.is-empty { display: block; border: 1px solid var(--dash-line); }
+.dashboard .dash-live .dash-session-body { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.dashboard .dash-live .dash-session-body strong { font-size: var(--text-14); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dashboard .dash-live .dash-session-body small { color: var(--dash-muted); font-size: var(--text-12); font-variant-numeric: tabular-nums; line-height: 1.5; }
+.dashboard .dash-live .dash-session-progress { display: block; height: 4px; margin-top: var(--space-4); border-radius: 2px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+.dashboard .dash-live .dash-session-progress i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 
-.dashboard .dash-task-list { display: grid; gap: var(--space-8); list-style: none; padding: 0; margin: 0; }
-.dashboard .dash-task { display: flex; align-items: center; gap: var(--space-12); padding: var(--space-8); border: 1px solid var(--dash-line); border-radius: var(--radius-xs); }
-.dashboard .dash-task-body { display: grid; gap: 2px; min-width: 0; flex: 1; }
-.dashboard .dash-task-body strong { font-size: var(--text-13); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dashboard .dash-task-body small { color: var(--dash-muted); font-size: var(--text-12); font-variant-numeric: tabular-nums; }
-.dashboard .dash-task-actions { display: flex; gap: var(--space-8); flex-shrink: 0; }
-.dashboard .dash-activity-list { display: grid; gap: var(--space-8); list-style: none; padding: 0; margin: 0; }
-.dashboard .dash-activity { padding: var(--space-8); border: 1px solid var(--dash-line); border-radius: var(--radius-xs); }
-.dashboard .dash-activity-body { display: grid; gap: 2px; min-width: 0; }
-.dashboard .dash-activity-body strong { font-size: var(--text-13); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dashboard .dash-activity-body small { color: var(--dash-muted); font-size: var(--text-12); font-variant-numeric: tabular-nums; }
+.dashboard .dash-live .dash-task { display: flex; align-items: center; gap: var(--space-12); padding: var(--space-10) var(--space-8); border: 0; border-radius: 0; }
+.dashboard .dash-live .dash-task:hover { background: var(--surface-hover); }
+.dashboard .dash-live .dash-task-body { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.dashboard .dash-live .dash-task-body strong { font-size: var(--text-14); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dashboard .dash-live .dash-task-body small { color: var(--dash-muted); font-size: var(--text-12); font-variant-numeric: tabular-nums; line-height: 1.5; }
+.dashboard .dash-live .dash-task-actions { display: flex; gap: var(--space-8); flex-shrink: 0; }
+.dashboard .dash-live .dash-activity { padding: var(--space-10) var(--space-8); border: 0; border-radius: 0; }
+.dashboard .dash-live .dash-activity-body { display: grid; gap: 2px; min-width: 0; }
+.dashboard .dash-live .dash-activity-body strong { font-size: var(--text-14); overflow-wrap: anywhere; }
+.dashboard .dash-live .dash-activity-body small { color: var(--dash-muted); font-size: var(--text-12); font-variant-numeric: tabular-nums; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+.dashboard .dash-live > .dash-card > .dash-note { padding: var(--space-10) var(--space-8); }
 .dashboard .dash-service-stack { display: flex; flex-direction: column; gap: var(--space-16); min-width: 0; }
 .dashboard .dash-fields > div { margin-bottom: var(--space-8); }
 .dashboard .dash-disclosure { border-top: 1px solid var(--dash-line); margin-top: var(--space-8); }
@@ -157,10 +168,14 @@ body.dashboard-wide .content { max-width: none; padding: var(--space-20); }
 @container dashboard (min-inline-size: 640px) {
   .dashboard .dash-panel, .dashboard .dash-service-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dashboard #dash-panel-media > .dash-card { align-self: stretch; }
+  .dashboard .dash-live > .dash-card:nth-child(2) { border-top: 0; border-inline-start: 1px solid var(--dash-line); }
 }
 @container dashboard (max-inline-size: 600px) {
   .dashboard .dash-card { padding: var(--space-14); }
+  .dashboard .dash-live > .dash-card { padding: var(--space-12); }
   .dashboard .dash-chart { min-height: 120px; }
+  /* 仅在密集的 60 分钟快照隐藏普通采样点，保留折线与孤立观测点。 */
+  .dashboard[data-dash-window="60"] .dash-chart circle:not(.dash-point-isolated) { display: none; }
 }
 @media (max-width: 650px) {
   body.dashboard-wide .content { padding: var(--space-10); }
