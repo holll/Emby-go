@@ -175,8 +175,6 @@ function setMeta(name) {
     if (btn.dataset.page === name) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   });
-  const scheduled = document.querySelector('.nav-subgroup');
-  if (scheduled) scheduled.open = name === 'scheduled' || scheduled.open;
 }
 
 // 异步保存只刷新提交所属的导航，不能把用户拉回已经离开的页面。
@@ -382,57 +380,60 @@ async function pageLibraries() {
   const current = () => gen === pageGen && requestGen === libraryPageGen && token === identity && localStorage.getItem('emby_token') === identity;
   const data = await api('/libraries');
   if (!current()) return; // 导航、重读或身份变化后，不接入迟到结果。
-  renderLibraries(content, data, false);
-}
-
-function renderLibraries(host, data, manage) {
-  const gen = pageGen, identity = token;
-  const current = () => gen === pageGen && host.isConnected && token === identity && localStorage.getItem('emby_token') === identity;
+  const host = content;
+  const expanded = new Set([...host.querySelectorAll('[data-lib-settings][aria-expanded="true"]')].map(button => button.dataset.libSettings));
   const items = data.items || [];
   const total = data.total ?? items.length;
   host.innerHTML = `
     <section class="panel">
       <div class="panel-head library-toolbar">
         <div>
-          <h2>${manage ? '媒体库管理' : '媒体库'}</h2>
-          <span class="hint" style="margin:0">共 ${esc(total)} 个${manage ? ' · 顺序即 Emby 客户端里的库顺序' : ''}</span>
+          <h2>媒体库</h2>
+          <span class="hint" style="margin:0">共 ${esc(total)} 个 · 顺序即 Emby 客户端里的库顺序</span>
         </div>
         <div class="panel-actions">
-          ${manage ? `<a class="btn" href="?new=scan#scheduled">设置定时扫描</a>
-          <button type="button" class="btn btn-accent" data-lib-add>${icon('plus')}<span>添加媒体库</span></button>`
-          : `<button type="button" class="btn" data-lib-scan-all${items.length ? '' : ' disabled'}>${icon('refresh')}<span>全部扫描</span></button>`}
+          <button type="button" class="btn" data-lib-scan-all${items.length ? '' : ' disabled'}>${icon('refresh')}<span>全部扫描</span></button>
+          <a class="btn" href="?new=scan#scheduled">设置定时扫描</a>
+          <button type="button" class="btn btn-accent" data-lib-add>${icon('plus')}<span>添加媒体库</span></button>
         </div>
       </div>
-      ${items.length ? `<div class="library-grid">${items.map((item, index) => `<article class="library-card">
+      ${items.length ? `<div class="library-grid">${items.map((item, index) => {
+        const id = esc(item.Id), open = expanded.has(String(item.Id));
+        return `<article class="library-card">
         <div class="library-cover">${item.cover
           ? `<img loading="lazy" width="480" height="270" src="${esc(item.cover)}?maxWidth=480${item.cover_tag ? '&amp;tag=' + esc(encodeURIComponent(item.cover_tag)) : ''}" alt="">`
           : `<span class="library-cover-fallback">${icon('film')}</span>`}</div>
         <div class="library-card-body">
           <h3 class="library-title">${esc(item.Name)}</h3>
-          <p class="library-meta"><span class="library-count">${esc(item.count ?? 0)} 部影片</span><span class="library-id mono">ID ${esc(item.Id)}</span></p>
-          ${manage ? `<p class="library-path mono" title="${esc(item.Path)}">${esc(item.Path)}</p>
-          <label class="library-auto-scrape"><input type="checkbox" data-auto-scrape="${esc(item.Id)}"${item.auto_scrape_new ? ' checked' : ''}> 发现新媒体后自动刮削</label>` : ''}
+          <p class="library-meta"><span class="library-count">${esc(item.count ?? 0)} 部影片</span><span class="library-id mono">ID ${id}</span></p>
         </div>
         <div class="library-card-actions">
-          ${manage ? `<div class="lib-order">
-            <button class="icon-btn" data-lib-move="up" data-lib="${esc(item.Id)}" title="上移" aria-label="上移「${esc(item.Name)}」"${index === 0 ? ' disabled' : ''}>${icon('arrow-up')}</button>
-            <button class="icon-btn" data-lib-move="down" data-lib="${esc(item.Id)}" title="下移" aria-label="下移「${esc(item.Name)}」"${index === items.length - 1 ? ' disabled' : ''}>${icon('arrow-down')}</button>
-          </div>
           <div class="library-actions">
-            <button class="btn btn-sm" data-lib-cover="${esc(item.Id)}" title="上传封面图片">${icon('image')}<span>封面</span></button>
-            <button type="button" class="btn btn-sm" data-lib-cover-preview="${esc(item.Id)}">封面管理</button>
-            ${item.cover ? `<button class="btn btn-sm" data-lib-cover-clear="${esc(item.Id)}" title="移除封面（回退自动封面）">${icon('x')}<span>移除封面</span></button>` : ''}
-            <button type="button" class="btn btn-sm library-sprite-open" data-lib-sprites="${esc(item.Id)}" aria-haspopup="dialog" aria-controls="library-sprite-settings">预览设置</button>
+            <button type="button" class="btn btn-sm" data-lib-scan="${id}" title="仅扫描该媒体库">${icon('refresh')}<span>扫描</span></button>
+            <button type="button" class="btn btn-sm" data-lib-settings="${id}" aria-label="设置「${esc(item.Name)}」" aria-controls="library-settings-${id}" aria-expanded="${open}"><span>设置</span></button>
           </div>
-          <div class="library-actions library-danger">
-            <button class="btn btn-sm btn-danger" data-lib-delete="${esc(item.Id)}" title="删除媒体库索引（不删文件）">${icon('trash')}<span>删除索引</span></button>
-          </div>` : `<div class="library-actions">
-            <button type="button" class="btn btn-sm" data-lib-scan="${esc(item.Id)}" title="仅扫描该媒体库">${icon('refresh')}<span>扫描</span></button>
-          </div>`}
+          <div class="library-card-settings" id="library-settings-${id}"${open ? '' : ' hidden'}>
+            <p class="library-path mono" title="${esc(item.Path)}">${esc(item.Path)}</p>
+            ${me?.is_admin ? `<label class="library-auto-scrape"><input type="checkbox" data-auto-scrape="${id}"${item.auto_scrape_new ? ' checked' : ''}> 发现新媒体后自动刮削</label>` : ''}
+            <div class="lib-order">
+              <button type="button" class="icon-btn" data-lib-move="up" data-lib="${id}" title="上移" aria-label="上移「${esc(item.Name)}」"${index === 0 ? ' disabled' : ''}>${icon('arrow-up')}</button>
+              <button type="button" class="icon-btn" data-lib-move="down" data-lib="${id}" title="下移" aria-label="下移「${esc(item.Name)}」"${index === items.length - 1 ? ' disabled' : ''}>${icon('arrow-down')}</button>
+            </div>
+            <div class="library-actions">
+              <button type="button" class="btn btn-sm" data-lib-cover="${id}" title="上传封面图片">${icon('image')}<span>封面</span></button>
+              <button type="button" class="btn btn-sm" data-lib-cover-preview="${id}">封面管理</button>
+              ${item.cover ? `<button type="button" class="btn btn-sm" data-lib-cover-clear="${id}" title="移除封面（回退自动封面）">${icon('x')}<span>移除封面</span></button>` : ''}
+              ${me?.is_admin ? `<button type="button" class="btn btn-sm library-sprite-open" data-lib-sprites="${id}" aria-haspopup="dialog" aria-controls="library-sprite-settings">预览设置</button>` : ''}
+            </div>
+            <div class="library-actions library-danger">
+              <button type="button" class="btn btn-sm btn-danger" data-lib-delete="${id}" title="删除媒体库索引（不删文件）">${icon('trash')}<span>删除索引</span></button>
+            </div>
+          </div>
         </div>
-      </article>`).join('')}</div>` : empty('还没有媒体库', manage ? '先在下方登记一个存放 .strm 的目录。' : '请在「设置 → 媒体库」添加媒体库。')}
+      </article>`;
+      }).join('')}</div>` : empty('还没有媒体库', '先在下方登记一个存放 .strm 的目录。')}
     </section>
-    ${manage ? `<dialog id="library-sprite-settings" class="library-sprite-dialog" aria-labelledby="library-sprite-heading"><div class="library-sprite-dialog-head"><h2 id="library-sprite-heading">视频预览设置</h2><button type="button" class="btn" data-library-sprite-close aria-label="关闭视频预览设置">关闭</button></div><div data-library-sprite-body></div></dialog>
+    <dialog id="library-sprite-settings" class="library-sprite-dialog" aria-labelledby="library-sprite-heading"><div class="library-sprite-dialog-head"><h2 id="library-sprite-heading">视频预览设置</h2><button type="button" class="btn" data-library-sprite-close aria-label="关闭视频预览设置">关闭</button></div><div data-library-sprite-body></div></dialog>
     <section class="panel" id="library-add-panel">
       <h2>添加媒体库</h2>
       <form id="library-form" class="field-grid">
@@ -441,13 +442,15 @@ function renderLibraries(host, data, manage) {
         <div class="form-foot" style="grid-column:1/-1"><button class="btn btn-accent">${icon('plus')}<span>添加</span></button></div>
       </form>
     </section>
-    <input type="file" id="lib-cover-file" accept="image/*" hidden>` : ''}`;
-  if (!manage) {
-    host.querySelector('[data-lib-scan-all]').addEventListener('click', () => runScan());
-    host.querySelectorAll('[data-lib-scan]').forEach(button => button.addEventListener('click', () => runScan(button.dataset.libScan)));
-    return;
-  }
-  const refresh = () => { if (current()) return refreshPage(pageSettings, gen); };
+    <input type="file" id="lib-cover-file" accept="image/*" hidden>`;
+  host.querySelector('[data-lib-scan-all]').addEventListener('click', () => runScan());
+  host.querySelectorAll('[data-lib-scan]').forEach(button => button.addEventListener('click', () => runScan(button.dataset.libScan)));
+  host.querySelectorAll('[data-lib-settings]').forEach(button => button.addEventListener('click', () => {
+    const panel = document.getElementById(button.getAttribute('aria-controls'));
+    panel.hidden = !panel.hidden;
+    button.setAttribute('aria-expanded', String(!panel.hidden));
+  }));
+  const refresh = () => { if (current()) return refreshPage(pageLibraries, gen); };
   const spriteSettings = host.querySelector('#library-sprite-settings');
   host.querySelectorAll('[data-lib-sprites]').forEach(button => button.addEventListener('click', () => {
     if (!current() || !me?.is_admin) return;
@@ -2347,10 +2350,9 @@ async function pageSettings() {
     api('/apikeys'), api('/recovery'), api('/users'), api('/libraries')
   ]);
   if (gen !== pageGen) return; // 等待期间切走了页面，这次结果作废
-  stopLibrarySprites();
   const keys = keyData.items || [];
   const recoveryCount = (recovery.items || []).length;
-  const primary = [['account', '账户与安全'], ['users', '用户与授权'], ['libraries', '媒体库'], ['notifications', '通知']];
+  const primary = [['account', '账户与安全'], ['users', '用户与授权'], ['notifications', '通知']];
   const maintenance = [['logs', '日志与保留'], ['cache', '图片缓存'], ['collection', '合集封面']];
   if (recoveryCount) primary.push(['recovery', `索引恢复（${recoveryCount}）`]);
   else maintenance.push(['recovery', '索引恢复']);
@@ -2364,7 +2366,6 @@ async function pageSettings() {
         <div class="settings-maintenance-links">${categoryButtons(maintenance)}</div>
       </details>
     </nav>
-    <div class="settings-category" data-settings-panel="libraries" hidden></div>
     <div class="settings-category" data-settings-panel="account">
     <section class="panel">
       <div class="panel-head"><h2>登录会话</h2></div>
@@ -2495,7 +2496,6 @@ async function pageSettings() {
     </div>
 
     </div></div>`;
-  renderLibraries(content.querySelector('[data-settings-panel="libraries"]'), libs, true);
   mountSettingsCategories(content);
   const logHost = document.querySelector('#log-settings');
   void mountLogSettings(logHost, api, () => gen === pageGen && logHost.isConnected);
@@ -2784,7 +2784,7 @@ async function pageScrape() {
       <div class="filters intake-controls">
         <label class="field">扫描范围<select id="intake-library"><option value="">全部媒体库</option>${libOptions}</select></label>
         <button id="intake-scan" class="btn btn-accent" type="button"${libraries.length && !(typeof scanBlocked !== 'undefined' && scanBlocked) ? '' : ' disabled'}>${icon('refresh')}<span>开始扫描入库</span></button>
-        <a class="btn" href="#settings-libraries">媒体库管理</a>
+        <a class="btn" href="#libraries">媒体库管理</a>
       </div>
     </section>
     <section id="scrape-progress" class="panel scrape-shared-progress" aria-label="刮削与头像共用任务进度" hidden>
@@ -4212,7 +4212,7 @@ const pages = {
   libraries: pageLibraries,
   items: pageItems,
   settings: pageSettings,
-  'settings-libraries': pageSettings,
+  'settings-libraries': pageLibraries,
   firewall: pageFirewall,
   logs: pageLogs,
   scrape: pageScrape,
@@ -4234,7 +4234,7 @@ let pageGen = 0;
 
 async function page(name) {
   // 浮层属于来源页上下文，切页/前进后退时先收起（P1-7）。
-  if (name === 'settings-libraries') { settingsCategory = 'libraries'; name = 'settings'; }
+  if (name === 'settings-libraries') name = 'libraries'; // 兼容 v2.3.17 的旧设置链接
   if (name === 'activity') name = 'firewall'; // 旧书签/历史记录仍指向防火墙页
   if (name === 'translate') name = 'scrape'; // 旧翻译书签归并到资料处理页
   createdAPIKey = null; // 导航销毁仅在创建页暂存的 Emby API 密钥原文。

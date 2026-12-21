@@ -121,12 +121,12 @@ with sync_playwright() as p:
   page.on('dialog',lambda d:d.accept())
   page.on('request',lambda r:runs.append(json.loads(r.post_data)) if r.url.endswith('/api/admin/sprites/run') and r.method=='POST' else None)
   page.on('request',lambda r:images.append({'url':r.url,'token':r.headers.get('x-emby-token')}) if '/sprites/sheets/' in r.url else None)
-  page.goto(base+'/admin#settings-libraries',wait_until='networkidle')
+  page.goto(base+'/admin#libraries',wait_until='networkidle')
   library=page.request.get(base+'/api/admin/libraries',headers={'X-Emby-Token':token}).json()['items'][0];library_id=str(library['Id']);library_path=base+'/api/admin/libraries/'+library_id+'/sprites'
   published=page.request.get(base+'/api/items/'+movie_id+'/sprites',headers={'X-Emby-Token':token}).json()['generation']
-  page.locator('[data-lib-sprites]').first.click();settings=page.locator('#library-sprite-settings');preset=settings.locator('[data-library-sprite=preset]');save=settings.locator('[data-library-sprite=save]');custom=settings.locator('[data-library-sprite=interval]');save_state=settings.locator('[data-library-sprite=state]')
+  page.locator('[data-lib-settings]').first.click();page.locator('[data-lib-sprites]').first.click();settings=page.locator('#library-sprite-settings');preset=settings.locator('[data-library-sprite=preset]');save=settings.locator('[data-library-sprite=save]');custom=settings.locator('[data-library-sprite=interval]');save_state=settings.locator('[data-library-sprite=state]')
   preset.select_option('300');save.click();expect(save_state).to_contain_text('已保存：每 300 秒');assert len(runs)==0
-  page.reload(wait_until='networkidle');page.locator('[data-lib-sprites]').first.click();expect(preset).to_have_value('300')
+  page.reload(wait_until='networkidle');page.locator('[data-lib-settings]').first.click();page.locator('[data-lib-sprites]').first.click();expect(preset).to_have_value('300')
   preset.select_option('custom');custom.fill('9');save.click();expect(settings.locator('[data-library-sprite=error]')).to_contain_text('10 至 86400');expect(custom).to_have_value('9')
   custom.fill('37');page.route('**/api/admin/libraries/'+library_id+'/sprites',lambda route:route.fulfill(status=503,content_type='application/json',body='{"error":"private-upstream-secret"}'),times=1);save.click();expect(settings.locator('[data-library-sprite=error]')).to_contain_text('草稿已保留');expect(custom).to_have_value('37');assert 'private-upstream-secret' not in settings.inner_text()
   save.click();expect(save_state).to_contain_text('已保存：每 37 秒');preset.select_option('60');save.click();expect(save_state).to_contain_text('已保存：每 60 秒')
@@ -163,7 +163,7 @@ with sync_playwright() as p:
   page.screenshot(path=os.path.join(root,str(width)+'-uncertain.png'),full_page=True)
   page.locator('#detail-close').click();card.locator('.wall-title').click();page.locator('.detail-maintenance > summary').click();expect(panel.locator('[data-sprite=state]')).to_contain_text('处理中')
   panel.locator('[data-sprite=cancel]').click();expect(panel.locator('[data-sprite=state]')).to_contain_text('已取消')
-  panel.locator('a[href="#settings-libraries"]').click();expect(page.locator('[data-lib-sprites]').first).to_be_visible();page.locator('[data-lib-sprites]').first.click();preset.select_option('60');save.click();expect(save_state).to_contain_text('已保存：每 60 秒')
+  panel.locator('a[href="#libraries"]').click();page.locator('[data-lib-settings]').first.click();expect(page.locator('[data-lib-sprites]').first).to_be_visible();page.locator('[data-lib-sprites]').first.click();preset.select_option('60');save.click();expect(save_state).to_contain_text('已保存：每 60 秒')
   page.evaluate('location.hash="items"');expect(card).to_be_visible();card.locator('.wall-title').click();page.locator('.detail-maintenance > summary').click();expect(panel.locator('[data-sprite=density]')).to_contain_text('每 60 秒');panel.locator('[data-sprite=overwrite]').check();generate.click();expect(panel.locator('[data-sprite=state]')).to_contain_text('已结束',timeout=45000)
   manifest=page.request.get(base+'/api/items/'+movie_id+'/sprites',headers={'X-Emby-Token':token}).json();assert manifest['count']==205 and manifest['sheet_count']==3,manifest
   geometry=page.evaluate('({inner:innerWidth,scroll:document.documentElement.scrollWidth,right:document.querySelector("#detail-sprites").getBoundingClientRect().right})');assert geometry['inner']<=width+1 and geometry['scroll']<=width and geometry['right']<=width+1,geometry

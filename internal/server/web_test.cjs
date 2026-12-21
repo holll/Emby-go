@@ -1130,7 +1130,12 @@ test('旧翻译入口和书签归并刮削整合页，导航只有一个入口',
   assert.doesNotMatch(html, /data-page="translate"/); assert.match(html, /data-page="scrape"[\s\S]*媒体入库/);
   assert.ok(html.indexOf('data-page="overview"') < html.indexOf('data-page="scrape"'));
   assert.ok(html.indexOf('data-page="scrape"') < html.indexOf('data-page="items"'));
-  assert.match(html, /<details class="nav-subgroup">[\s\S]*data-page="scheduled"/);
+});
+
+test('自动化导航直接并列任务中心与计划任务', () => {
+  const automation = html.match(/<section class="nav-group" aria-label="自动化">([\s\S]*?)<\/section>/)[1];
+  assert.deepEqual([...automation.matchAll(/data-page="([^"]+)"/g)].map(([, page]) => page), ['tasks', 'scheduled']);
+  assert.doesNotMatch(automation, /<details\b/);
 });
 
 test('任务中心新增五类执行器中文名称，未知type保留并转义原文，筛选仍按原type匹配', async () => {
@@ -1839,10 +1844,10 @@ test('媒体库改为封面卡片网格并保留全部管理操作（批次 1110
   assert.match(lib, /<div class="library-grid">/);
   assert.match(lib, /<article class="library-card">/);
   assert.match(lib, /data-lib-add/);
-  assert.match(lib, /data-lib-scan="\$\{esc\(item\.Id\)\}"/);
+  assert.match(lib, /data-lib-scan="\$\{id\}"/);
   assert.match(lib, /data-lib-delete=/);
   assert.match(lib, /data-lib-move="up"/);
-  assert.match(lib, /data-auto-scrape="\$\{esc\(item\.Id\)\}"\$\{item\.auto_scrape_new \? ' checked' : ''\}/);
+  assert.match(lib, /data-auto-scrape="\$\{id\}"\$\{item\.auto_scrape_new \? ' checked' : ''\}/);
   assert.match(lib, /\/auto-scrape/); assert.match(lib, /JSON\.stringify\(\{ enabled \}\)/);
   assert.match(lib, /loading="lazy"/);
   assert.match(lib, /\?maxWidth=480/);

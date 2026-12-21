@@ -24,7 +24,7 @@ test('generation defaults protect old previews and no-confirm never posts',async
   const g=fixture(async()=>{throw Error('unexpected');},{confirm:()=>false});await flush();g.click('generate');await flush();assert.equal(g.calls.length,2);g.dispose();
 });
 test('detail shows inherited library density without an editable interval or override',async()=>{
-  const f=fixture(async p=>p.endsWith('/run')?{task_id:8,instance_id:'instance'}:status(),{interval:300});await flush();assert.match(f.node('density').textContent,/300 秒/);assert.doesNotMatch(f.host.innerHTML,/data-sprite="interval"/);assert.match(f.host.innerHTML,/href="#settings-libraries"/);f.click('generate');await flush();assert.deepEqual(JSON.parse(f.calls.find(([p])=>p.endsWith('/run'))[1].body),{movie_ids:[19],overwrite:false});f.dispose();
+  const f=fixture(async p=>p.endsWith('/run')?{task_id:8,instance_id:'instance'}:status(),{interval:300});await flush();assert.match(f.node('density').textContent,/300 秒/);assert.doesNotMatch(f.host.innerHTML,/data-sprite="interval"/);assert.match(f.host.innerHTML,/href="#libraries"/);f.click('generate');await flush();assert.deepEqual(JSON.parse(f.calls.find(([p])=>p.endsWith('/run'))[1].body),{movie_ids:[19],overwrite:false});f.dispose();
   for(const interval of [0,9,86401,1.5,'<svg onload=x>']){const g=fixture(async()=>{throw Error('unexpected');},{interval});await flush();assert.equal(g.node('generate').disabled,true);assert.equal(g.calls.length,1);assert.doesNotMatch(g.node('error').textContent,/<svg/);g.dispose();}
 });
 test('running task resumes after close and terminal callback is compound-identity deduplicated',async()=>{

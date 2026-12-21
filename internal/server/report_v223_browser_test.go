@@ -141,7 +141,7 @@ with sync_playwright() as p:
         expect(page.locator('[data-network="203.0.113.0/24"]')).to_have_count(0)
         assert page.request.get(base+'/api/admin/security/ip-blocklist',headers={'X-Emby-Token':token}).json()['items']==[]
         # (2) 媒体库预览设置改为弹窗：打开后焦点进入、Esc 关闭、焦点回到触发按钮。
-        page.evaluate('location.hash="settings-libraries"');trigger=page.locator('[data-lib-sprites]').first;expect(trigger).to_be_visible()
+        page.evaluate('location.hash="libraries"');page.locator('[data-lib-settings]').first.click();trigger=page.locator('[data-lib-sprites]').first;expect(trigger).to_be_visible()
         trigger.click();dialog=page.locator('#library-sprite-settings');expect(dialog).to_be_visible()
         assert page.evaluate('document.querySelector("#library-sprite-settings").contains(document.activeElement)')
         assert dialog.evaluate('(e)=>e.matches(":modal")') is True

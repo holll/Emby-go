@@ -107,9 +107,14 @@ with sync_playwright() as p:
         expect(page.locator('.library-card')).to_have_count(3)
         geometry('libraries')
         expect(page.locator('[data-lib-scan]').first).to_be_visible()
-        expect(page.locator('[data-lib-sprites]')).to_have_count(0)
-        page.evaluate('location.hash="settings-libraries"')
-        expect(page.locator('[data-settings-category="libraries"]')).to_have_attribute('aria-pressed', 'true')
+        expect(page.locator('[data-lib-sprites]').first).to_be_hidden()
+        settings_button = page.locator('[data-lib-settings]').first
+        expect(settings_button).to_have_attribute('aria-expanded', 'false')
+        settings_button.focus(); page.keyboard.press('Enter')
+        expect(settings_button).to_have_attribute('aria-expanded', 'true')
+        expect(page.locator('[data-lib-sprites]').first).to_be_visible()
+        expect(page.locator('[data-lib-sprites]').nth(1)).to_be_hidden()
+        geometry('library-settings-expanded')
         keyboard_activate('[data-lib-add]')
         expect(page.locator('#lib-name')).to_be_focused()
         trigger = page.locator('[data-lib-sprites]').first

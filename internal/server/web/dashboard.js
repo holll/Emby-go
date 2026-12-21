@@ -83,7 +83,7 @@
       <div class="dash-panel" id="dash-panel-media" role="tabpanel" aria-labelledby="dash-tab-media" tabindex="0" hidden>
       <section class="dash-card" aria-labelledby="overview-archive-title"><div class="dash-panel-head"><h2 id="overview-archive-title">媒体档案</h2><a href="#items">查看媒体墙 →</a></div><div class="dash-media" data-dash="media">尚未收到数据</div><p class="dash-note" data-dash="media-updated">媒体摘要最多缓存 15 秒；NFO 是元数据真源。</p></section>
       <section class="dash-card" aria-labelledby="overview-libraries-title">
-        <div class="dash-panel-head"><h2 id="overview-libraries-title">媒体库状态</h2><a href="#settings-libraries">管理媒体库 →</a></div>
+        <div class="dash-panel-head"><h2 id="overview-libraries-title">媒体库状态</h2><a href="#libraries">管理媒体库 →</a></div>
         <div class="dash-library-foot"><p id="overview-scan" class="dash-note" role="status"></p><button type="button" id="overview-library-refresh" class="btn">刷新库状态</button></div>
         <div id="overview-library-list" aria-live="polite">正在读取媒体库…</div>
       </section>

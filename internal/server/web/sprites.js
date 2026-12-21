@@ -10,7 +10,7 @@
     const current = () => !disposed && host.isConnected !== false && isCurrent();
     host.innerHTML = `<section class="sprites-panel" aria-label="视频预览雪碧图">
       <header><h3>视频预览雪碧图 <small>独立生成 · 不改封面</small></h3><p class="hint">仅从可信 STRM 生成时间轴预览。不会触发刮削、翻译或改写元数据；关闭面板不会停止后台任务。</p></header>
-      <div class="sprites-fields"><p class="hint" data-sprite="density">正在读取媒体库采样密度…</p><a class="btn" href="#settings-libraries">前往媒体库设置采样密度</a>
+      <div class="sprites-fields"><p class="hint" data-sprite="density">正在读取媒体库采样密度…</p><a class="btn" href="#libraries">前往媒体库设置采样密度</a>
       <label class="sprites-check"><input data-sprite="overwrite" type="checkbox">覆盖已有预览（默认保护旧预览）</label>
       <button type="button" class="btn" data-sprite="generate" disabled>生成视频预览</button></div>
       <p class="sprites-state" data-sprite="state" role="status" aria-live="polite">正在检查可用能力…</p>

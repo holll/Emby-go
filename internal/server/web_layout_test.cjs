@@ -202,26 +202,40 @@ async function browser(t) {
   return { call, evaluate, dir };
 }
 
-test('媒体库：扫描留在列表，管理项移入设置，定时入口预选增量扫描', { timeout: 60000 }, async t => {
+test('媒体库：逐库设置默认折叠，扫描直达，定时入口预选增量扫描', { timeout: 60000 }, async t => {
   if (!available(t)) return;
-  const { evaluate } = await browser(t);
-  const scan = await evaluate(`(async()=>{
+  const { call, evaluate } = await browser(t);
+  const initial = await evaluate(`(async()=>{
+    window.__libraryItems=[{Id:1,Name:'影片',Path:'/media/a',cover:'/web/favicon.ico',auto_scrape_new:true},{Id:2,Name:'纪录片',Path:'/media/b',auto_scrape_new:false}];
     window.__scanProgress={running:false};
     await page('libraries');
+    const buttons=[...document.querySelectorAll('[data-lib-settings]')];
+    const panels=buttons.map(b=>document.getElementById(b.getAttribute('aria-controls')));
+    buttons[0].focus();
+    return {actions:[...document.querySelectorAll('.library-card-actions button')].filter(b=>b.getClientRects().length).map(b=>b.textContent.trim()),expanded:buttons.map(b=>b.getAttribute('aria-expanded')),hidden:panels.map(p=>p.hidden)};
+  })()`);
+  assert.deepEqual(initial,{actions:['扫描','设置','扫描','设置'],expanded:['false','false'],hidden:[true,true]});
+  for (const type of ['keyDown','keyUp']) await call('Input.dispatchKeyEvent',{type,key:' ',code:'Space',windowsVirtualKeyCode:32});
+  const opened = await evaluate(`(()=>{
+    const button=document.querySelector('[data-lib-settings="1"]'),panel=document.getElementById(button.getAttribute('aria-controls'));
+    const controls=['[data-auto-scrape="1"]','[data-lib-move]','[data-lib-cover="1"]','[data-lib-cover-preview="1"]','[data-lib-cover-clear="1"]','[data-lib-sprites="1"]','[data-lib-delete="1"]'].every(s=>panel.querySelector(s)?.getClientRects().length);
+    return {expanded:button.getAttribute('aria-expanded'),visible:!panel.hidden,controls,otherHidden:document.querySelector('#library-settings-2').hidden,scan:document.querySelector('[data-lib-scan="1"]').checkVisibility(),checked:panel.querySelector('[data-auto-scrape]').checked};
+  })()`);
+  assert.deepEqual(opened,{expanded:'true',visible:true,controls:true,otherHidden:true,scan:true,checked:true});
+  await evaluate(`document.querySelector('[data-lib-settings="2"]').click()`);
+  assert.equal(await evaluate(`document.querySelector('#library-settings-1').hidden || document.querySelector('#library-settings-2').hidden`),false);
+  await evaluate(`document.querySelector('[data-lib-settings="1"]').click()`);
+  assert.equal(await evaluate(`document.querySelector('#library-settings-1').hidden && !document.querySelector('#library-settings-2').hidden`),true);
+  const scan = await evaluate(`(async()=>{
     startScanPolling();
     for(let i=0;i<100&&scanBlocked;i++)await new Promise(r=>setTimeout(r,20));
-    const actions=[...document.querySelectorAll('#content button')].map(b=>b.textContent.trim());
+    const link=document.querySelector('a[href="?new=scan#scheduled"]').getAttribute('href');
     document.querySelector('[data-lib-scan-all]').click();
     const calls=__calls.filter(c=>c.method==='POST'&&c.url.startsWith('/api/admin/tasks/scan'));
     await page('settings');
-    const category=document.querySelector('[data-settings-category="libraries"]');
-    category.click();
-    const panel=document.querySelector('[data-settings-panel="libraries"]');
-    const controls=['[data-auto-scrape]','[data-lib-move]','[data-lib-cover]','[data-lib-cover-preview]','[data-lib-sprites]','[data-lib-delete]','[data-lib-add]'].every(s=>panel.querySelector(s));
-    return {actions, paths:calls.map(c=>c.url), selected:category.getAttribute('aria-pressed'), visible:!panel.hidden,
-      controls, noScan:!panel.querySelector('[data-lib-scan], [data-lib-scan-all]'), link:panel.querySelector('a[href="?new=scan#scheduled"]').getAttribute('href')};
+    return {link,paths:calls.map(c=>c.url),noLibrarySettings:!document.querySelector('[data-settings-category="libraries"], [data-lib-settings]')};
   })()`);
-  assert.deepEqual(scan, {actions:['全部扫描','扫描'], paths:['/api/admin/tasks/scan?mode=incremental'], selected:'true', visible:true, controls:true, noScan:true, link:'?new=scan#scheduled'});
+  assert.deepEqual(scan,{link:'?new=scan#scheduled',paths:['/api/admin/tasks/scan?mode=incremental'],noLibrarySettings:true});
   const scheduled = await evaluate(`(async()=>{
     history.replaceState(null,'','?new=scan#scheduled'); await page('scheduled');
     return {open:document.querySelector('#scheduled-editor').open, type:document.querySelector('#s-type').value,
@@ -813,7 +827,7 @@ test('设置维护入口：默认折叠，保留选中分类，待恢复项直�
   const {call,evaluate} = await browser(t);
   await call('Emulation.setDeviceMetricsOverride', {width:320,height:844,deviceScaleFactor:1,mobile:true});
   const initial = await evaluate(`(async()=>{await page('settings');const group=document.querySelector('.settings-maintenance');group.querySelector('summary').focus();return {open:group.open,visible:[...document.querySelectorAll('[data-settings-category]')].filter(b=>b.checkVisibility()).map(b=>b.dataset.settingsCategory)};})()`);
-  assert.deepEqual(initial, {open:false,visible:['account','users','libraries','notifications']});
+  assert.deepEqual(initial, {open:false,visible:['account','users','notifications']});
   for (const type of ['keyDown','keyUp']) await call('Input.dispatchKeyEvent',{type,key:' ',code:'Space',windowsVirtualKeyCode:32});
   const reopened = await evaluate(`(async()=>{const cache=document.querySelector('[data-settings-category="cache"]');if(!cache.checkVisibility())return false;cache.click();await page('libraries');await page('settings');return document.querySelector('.settings-maintenance').open&&document.querySelector('[data-settings-category="cache"]').getAttribute('aria-pressed')==='true'&&document.documentElement.scrollWidth<=321;})()`);
   assert.equal(reopened, true);
@@ -1322,7 +1336,8 @@ test('媒体入库只跟踪本次扫描：旧快照不冒充本次，报告未�
   assert.equal(result.hidden,true); assert.ok(result.hitHeight>=44); assert.ok(result.overflow<=391);
   assert.deepEqual(result.posts,['/api/admin/tasks/scan?library_id=1&mode=incremental','/api/admin/tasks/scan?mode=incremental']);
   const config = await evaluate(`(async()=>{
-    await page('settings-libraries');
+    await page('libraries');
+    document.querySelector('[data-lib-settings="1"]').click();
     const box=document.querySelector('[data-auto-scrape="1"]'),initial=box.checked;
     window.__rejectAutoScrape=true;box.click();
     await new Promise(r=>setTimeout(r,50));
@@ -1653,7 +1668,8 @@ test('报告回归：预览弹窗、深色选项、雪碧图计划、日志自�
   }
   for(const width of [375,768,1280]){
     await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<860});
-    await evaluate("page('settings-libraries')");
+    await evaluate("page('libraries')");
+    await evaluate("document.querySelector('[data-lib-settings]').click()");
     const dialog=await evaluate(`(()=>{const b=document.querySelector('[data-lib-sprites]');b.focus();b.click();const d=document.querySelector('#library-sprite-settings');return {open:d.open,focus:d.contains(document.activeElement),scroll:document.documentElement.scrollWidth};})()`);
     assert.equal(dialog.open,true);assert.equal(dialog.focus,true);assert.ok(dialog.scroll<=width+1);
     await shot('preview-dialog-'+width);
@@ -2066,7 +2082,7 @@ test('实心强调控件：详情保存与媒体库添加在各视口及交互�
   for (const viewport of [{width:375,height:812,scale:1},{width:768,height:1024,scale:1},{width:1280,height:900,scale:1},{width:640,height:450,scale:2}]) {
     // 640 CSS px at DPR 2 exercises the layout equivalent of 1280px at 200%, not browser-menu zoom.
     await call('Emulation.setDeviceMetricsOverride',{width:viewport.width,height:viewport.height,deviceScaleFactor:viewport.scale,mobile:false});
-    await evaluate("page('settings-libraries')");
+    await evaluate("page('libraries')");
     for (const selector of ['[data-lib-add]','#detail-edit-save']) {
       if (selector==='#detail-edit-save') await evaluate(`(async()=>{await openMaintenanceDetail({id:1});document.querySelector('.detail-maintenance').open=true;document.querySelector('#detail-edit-toggle').click();})()`);
       const {root}=await call('DOM.getDocument');
@@ -2261,7 +2277,8 @@ test('单库封面预览只读，应用和撤销限定当前库，自定义图�
   if (!available(t)) return;
   const {evaluate}=await browser(t);
   const got=await evaluate(`(async()=>{
-    await page('settings-libraries');
+    await page('libraries');
+    document.querySelector('[data-lib-settings="1"]').click();
     const trigger=document.querySelector('[data-lib-cover-preview="1"]');
     const pause=()=>new Promise(r=>setTimeout(r,30));
     trigger.click(); await pause();
@@ -2276,6 +2293,7 @@ test('单库封面预览只读，应用和撤销限定当前库，自定义图�
     const reverted=revert.hidden&&source.textContent.includes('代表影片图');
     document.querySelector('#cover-preview-dialog').close(); await pause();
     window.__coverSource='directory';
+    if(document.querySelector('#library-settings-1').hidden)throw Error('settings collapsed after cover refresh');
     document.querySelector('[data-lib-cover-preview="1"]').click(); await pause();
     return {initial,applied,reverted,protected:document.querySelector('[data-cover-apply]').disabled,writes:__calls.filter(c=>c.url.includes('-cover/')&&c.method==='POST').map(c=>c.url)};
   })()`);

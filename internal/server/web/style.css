@@ -1060,10 +1060,6 @@ input:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacit
 .nav-group { display: grid; gap: var(--space-4); }
 .nav-group[hidden] { display: none; }
 .nav-group-label { margin: var(--space-12) var(--space-12) var(--space-4); color: var(--dim); font-size: var(--text-11); font-weight: 600; letter-spacing: .12em; }
-.nav-subgroup { margin-inline: var(--space-8); }
-.nav-subgroup > summary { min-height: 44px; padding: var(--space-10) var(--space-12); color: var(--muted); font-size: var(--text-12); cursor: pointer; }
-.nav-subgroup > summary:hover { color: var(--text); }
-.nav-subgroup .nav-item { margin-inline: var(--space-8); width: calc(100% - var(--space-16)); }
 .nav-toggle, .nav-close, .nav-backdrop { display: none; }
 .page-heading { display: flex; align-items: center; gap: var(--space-16); min-width: 0; }
 .page-heading > div { min-width: 0; }
@@ -1398,6 +1394,11 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .library-card-actions { display: grid; gap: var(--space-8); padding: var(--space-12) var(--space-14) var(--space-14); margin-top: auto; }
 .library-card-actions .lib-order { display: flex; gap: var(--space-6); }
 .library-card-actions .library-actions { display: flex; flex-wrap: wrap; gap: var(--space-6); justify-content: flex-start; }
+/* 扫描留在卡片操作行，低频管理项按库展开。 */
+.library-card-settings { display: grid; gap: var(--space-8); padding-top: var(--space-12); border-top: 1px solid var(--line); }
+.library-card-settings[hidden] { display: none; }
+.library-card-actions [data-lib-settings][aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
+.library-grid:has(.library-card-settings:not([hidden])) { align-items: start; }
 .library-card-actions .library-danger { padding-top: var(--space-8); border-top: 1px dashed var(--line); }
 
 /* 原始日志：工具分组折行，内容阅读区独立滚动。 */
