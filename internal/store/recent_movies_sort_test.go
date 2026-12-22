@@ -41,7 +41,7 @@ func TestRecentMoviesSortMigration(t *testing.T) {
 	all, one := query(s, 0), query(s, 1)
 	s.Close()
 	s = versionStore(t, path)
-	if version, err := s.SchemaVersion(); err != nil || version != recentMoviesSortMigrationVersion {
+	if version, err := s.SchemaVersion(); err != nil || version != LatestSchemaVersion {
 		t.Fatalf("schema version=%d err=%v", version, err)
 	}
 	for _, tc := range []struct {

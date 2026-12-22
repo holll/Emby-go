@@ -31,7 +31,7 @@ const (
 
 // scanFingerprintVersion invalidates every baseline when the interpretation of
 // inputs changes: stacking rules, NFO precedence or snapshot fields.
-const scanFingerprintVersion int64 = 4
+const scanFingerprintVersion int64 = 5
 
 var (
 	// ErrScanIncomplete means the inventory could not be proven complete. No
@@ -113,6 +113,8 @@ type groupInputs struct {
 	library            store.Library
 	members            []memberInput
 	stacked            bool
+	versionGroup       bool
+	validAlternates    int
 	primary            int
 	parts              []int
 	nfos               map[string]nfoFileInput // key: "sidecar:"|shared:" path"
@@ -275,6 +277,17 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 			report(index+1, key)
 			continue
 		}
+		if inputs.versionGroup && inputs.validAlternates > 0 && !hasValidRecord(built) {
+			// The main anchor is not playable but a valid version exists: keep
+			// the old group untouched and surface an incomplete scan instead of
+			// silently dropping the playable version.
+			result.Skipped += len(group)
+			result.Incomplete = true
+			slog.Warn("扫描跳过主版本无效的多版本分组", "group", key)
+			result.GroupsDone = index + 1
+			report(index+1, key)
+			continue
+		}
 		if matchErr := inputs.stillMatches(); matchErr != nil {
 			result.Incomplete = true
 			if errors.Is(matchErr, ErrSourceTooLarge) || errors.Is(matchErr, nfo.ErrTooLarge) || errors.Is(matchErr, regularfile.ErrNotRegular) {
@@ -288,39 +301,7 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 			report(index+1, key)
 			continue
 		}
-		movieEntries := make([]store.ScanGroupMovie, 0, len(built))
-		// Record every member, including stacked parts and skipped dependencies:
-		// evidence checks compare the primary's additional_parts against this list.
-		sourceEntries := make([]store.ScanGroupSource, 0, len(inputs.members))
-		outcome := "skipped"
-		primaryPath := ""
-		if inputs.stacked {
-			primaryPath = inputs.members[inputs.primary].candidate.path
-		}
-		for _, member := range inputs.members {
-			source := store.ScanGroupSource{Path: member.candidate.path, Role: "standalone"}
-			if inputs.stacked {
-				if member.candidate.path == primaryPath {
-					source.Role = "primary"
-				} else {
-					source.Role = "part"
-				}
-			}
-			sourceEntries = append(sourceEntries, source)
-		}
-		for _, record := range built {
-			if !record.validSource {
-				continue
-			}
-			member := memberFor(inputs, record.member.path)
-			movieEntries = append(movieEntries, store.ScanGroupMovie{Movie: record.movie, Size: member.size, Mtime: time.Unix(0, member.mtimeNS), Actors: record.actors,
-				KeepIndexedMetadata: record.metaUnreadable, MetadataError: record.metaError})
-			if record.movie.Status == "success" {
-				outcome = "success"
-			} else if outcome != "success" {
-				outcome = "pending"
-			}
-		}
+		movieEntries, sourceEntries, outcome := buildGroupCommit(inputs, built)
 		if err := health(); err != nil {
 			return fail(err)
 		}
@@ -336,24 +317,7 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 		committedKeys = append(committedKeys, key)
 		// Count only records whose transaction committed. A failed group must not
 		// inflate success/pending in the partial result returned to the caller.
-		for _, record := range built {
-			switch {
-			case manualPaths[record.member.path] && commit.MovieIDs[record.member.path] > 0:
-				result.Success++
-			case !record.validSource:
-				result.Skipped++
-			case record.metaUnreadable:
-				result.UnreadableNFO++
-			case record.movie.Status == "success" || record.movie.Status == "manual":
-				result.Success++
-			default:
-				result.Pending++
-			}
-		}
-		result.Added += commit.Added
-		result.AddedMissingNFOIDs = append(result.AddedMissingNFOIDs, commit.AddedMissingNFOIDs...)
-		result.AddedPending += commit.AddedPending
-		result.Updated += commit.Updated
+		applyGroupCommit(&result, built, manualPaths, commit, false)
 		oldSource, oldMaterials, comparable := strings.Cut(baseline, ":")
 		comparable = comparable && state.FingerprintVersion == scanFingerprintVersion
 		if !comparable || oldMaterials != materials {
@@ -376,8 +340,6 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 		default:
 			result.UnknownUpdated += commit.Updated
 		}
-		result.Deleted += commit.Deleted
-		result.IndexChanged = result.Added+result.Updated+result.Deleted > 0
 		maps.Copy(expected, commit.MovieIDs)
 		result.GroupsDone = index + 1
 		report(index+1, key)
@@ -440,6 +402,7 @@ func (r *Result) Merge(other Result) {
 	r.IndexChanged = r.IndexChanged || other.IndexChanged
 	r.CleanupPerformed = r.CleanupPerformed || other.CleanupPerformed
 	r.Incomplete = r.Incomplete || other.Incomplete
+	r.Conflicts = append(r.Conflicts, other.Conflicts...)
 	r.IndexedSources = append(r.IndexedSources, other.IndexedSources...)
 }
 
@@ -447,6 +410,7 @@ func (r *Result) Merge(other Result) {
 // limit. Other entries disable the hint. Only a fresh listing can prove absence.
 func enumerateGroupsContext(ctx context.Context, lib store.Library, artworkHints map[string]int) (map[string][]candidate, error) {
 	groups := make(map[string][]candidate)
+	byDir := make(map[string][]candidate)
 	err := filepath.Walk(lib.Path, func(path string, info os.FileInfo, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -472,10 +436,33 @@ func enumerateGroupsContext(ctx context.Context, lib store.Library, artworkHints
 		}
 		item := scanCandidateForPath(path)
 		item.info = info
-		groups[item.groupKey] = append(groups[item.groupKey], item)
+		if item.part > 0 {
+			groups[item.groupKey] = append(groups[item.groupKey], item)
+			return nil
+		}
+		byDir[filepath.Dir(path)] = append(byDir[filepath.Dir(path)], item)
 		return nil
 	})
-	return groups, err
+	if err != nil {
+		return nil, err
+	}
+	for _, items := range byDir {
+		sort.Slice(items, func(i, j int) bool { return items[i].path < items[j].path })
+		assignVersionGroups(items)
+		for _, item := range items {
+			groups[item.groupKey] = append(groups[item.groupKey], item)
+		}
+	}
+	return groups, nil
+}
+
+func hasValidRecord(records []recordPlan) bool {
+	for _, record := range records {
+		if record.validSource {
+			return true
+		}
+	}
+	return false
 }
 
 func scanEvidenceMatches(state store.ScanGroupState, evidence map[string]store.ScanMovieEvidence) bool {
@@ -560,8 +547,25 @@ func readGroupInputs(lib store.Library, key string, group []candidate, probeSpar
 		}
 		inputs.members = append(inputs.members, member)
 	}
+	versionGroup := false
+	for _, item := range sorted {
+		if item.versionName != "" {
+			versionGroup = true
+			break
+		}
+	}
 	primary, parts, ok := stackedGroup(sorted)
-	if ok {
+	switch {
+	case versionGroup:
+		inputs.versionGroup = true
+		for i, member := range inputs.members {
+			if member.candidate.anchor {
+				inputs.primary = i
+				break
+			}
+		}
+		inputs.records = []recordPlan{{member: inputs.members[inputs.primary].candidate}}
+	case ok:
 		inputs.stacked = true
 		for i, member := range inputs.members {
 			if member.candidate.path == primary.path {
@@ -575,14 +579,12 @@ func readGroupInputs(lib store.Library, key string, group []candidate, probeSpar
 				}
 			}
 		}
-	}
-	if inputs.stacked {
 		record := recordPlan{member: inputs.members[inputs.primary].candidate}
 		for _, partIndex := range inputs.parts {
 			record.parts = append(record.parts, inputs.members[partIndex].candidate)
 		}
 		inputs.records = []recordPlan{record}
-	} else {
+	default:
 		for _, member := range inputs.members {
 			inputs.records = append(inputs.records, recordPlan{member: member.candidate})
 		}
@@ -745,10 +747,18 @@ func (inputs *groupInputs) fingerprint() (string, error) {
 	snapshot := groupSnapshot{Version: scanFingerprintVersion, LibraryRoot: filepath.Clean(inputs.library.Path), GroupKey: inputs.key}
 	for _, member := range inputs.members {
 		role := "standalone"
-		if inputs.stacked {
+		switch {
+		case inputs.stacked:
 			role = "part"
 			if member.candidate.path == inputs.members[inputs.primary].candidate.path {
 				role = "primary"
+			}
+		case inputs.versionGroup:
+			switch {
+			case member.candidate.anchor:
+				role = "primary"
+			case member.candidate.versionName != "":
+				role = "version"
 			}
 		}
 		snapshot.Sources = append(snapshot.Sources, sourceSnapshot{Path: member.candidate.path, Role: role, Part: member.candidate.part, Size: member.size, MtimeNS: member.mtimeNS, Digest: member.digest})
@@ -873,6 +883,28 @@ func (inputs *groupInputs) stillMatches() error {
 	if err := inputs.filesStillMatch(); err != nil {
 		return err
 	}
+	// A version group must still detect added or removed sibling members here.
+	if inputs.versionGroup {
+		if inputs.primary >= len(inputs.members) {
+			return ErrScanIncomplete
+		}
+		current, err := collectGroup(inputs.members[inputs.primary].candidate)
+		if err != nil {
+			return err
+		}
+		currentPaths := make([]string, 0, len(current))
+		for _, item := range current {
+			currentPaths = append(currentPaths, item.path)
+		}
+		memberPaths := make([]string, 0, len(inputs.members))
+		for _, member := range inputs.members {
+			memberPaths = append(memberPaths, member.candidate.path)
+		}
+		if !sameStringSet(currentPaths, memberPaths) {
+			return ErrScanIncomplete
+		}
+		return nil
+	}
 	// A group that may commit must still detect new or removed CD members here.
 	if len(inputs.members) > 0 && inputs.members[0].candidate.part > 0 {
 		target := inputs.members[0].candidate
@@ -931,6 +963,27 @@ func buildRecords(lib store.Library, inputs *groupInputs, manualPaths map[string
 			return nil, fmt.Errorf("source vanished from group %s", inputs.key)
 		}
 		record.validSource = ValidHTTP(member.content)
+		if inputs.versionGroup {
+			for _, candidate := range inputs.members {
+				if candidate.candidate.versionName == "" || !ValidHTTP(candidate.content) {
+					continue
+				}
+				inputs.validAlternates++
+				if record.validSource {
+					record.movie.AlternateVersions = append(record.movie.AlternateVersions, store.AlternateVersion{
+						Name:      candidate.candidate.versionName,
+						Path:      candidate.candidate.path,
+						Container: containerForSource(candidate.content),
+					})
+				}
+			}
+			sort.Slice(record.movie.AlternateVersions, func(i, j int) bool {
+				if record.movie.AlternateVersions[i].Name != record.movie.AlternateVersions[j].Name {
+					return record.movie.AlternateVersions[i].Name < record.movie.AlternateVersions[j].Name
+				}
+				return record.movie.AlternateVersions[i].Path < record.movie.AlternateVersions[j].Path
+			})
+		}
 		if !record.validSource {
 			continue
 		}
@@ -1044,4 +1097,149 @@ func memberFor(inputs *groupInputs, path string) memberInput {
 		}
 	}
 	return memberInput{}
+}
+
+// scanSingleGroup rebuilds one group with the same rules as a library scan:
+// version grouping, CD stacking, NFO fallback, baseline evidence and version
+// columns all commit through the group transaction. It skips reconciliation.
+// buildGroupCommit turns one group's built records into the rows the store
+// commits. Record every member, including stacked parts and skipped
+// dependencies: evidence checks compare the primary's additional_parts
+// against this list.
+func buildGroupCommit(inputs *groupInputs, built []recordPlan) ([]store.ScanGroupMovie, []store.ScanGroupSource, string) {
+	movieEntries := make([]store.ScanGroupMovie, 0, len(built))
+	sourceEntries := make([]store.ScanGroupSource, 0, len(inputs.members))
+	outcome := "skipped"
+	primaryPath := ""
+	if inputs.stacked || inputs.versionGroup {
+		primaryPath = inputs.members[inputs.primary].candidate.path
+	}
+	for _, member := range inputs.members {
+		source := store.ScanGroupSource{Path: member.candidate.path, Role: "standalone"}
+		switch {
+		case inputs.stacked:
+			if member.candidate.path == primaryPath {
+				source.Role = "primary"
+			} else {
+				source.Role = "part"
+			}
+		case inputs.versionGroup:
+			switch {
+			case member.candidate.anchor:
+				source.Role = "primary"
+			case member.candidate.versionName != "":
+				source.Role = "version"
+			}
+		}
+		sourceEntries = append(sourceEntries, source)
+	}
+	for _, record := range built {
+		if !record.validSource {
+			continue
+		}
+		member := memberFor(inputs, record.member.path)
+		movieEntries = append(movieEntries, store.ScanGroupMovie{Movie: record.movie, Size: member.size, Mtime: time.Unix(0, member.mtimeNS), Actors: record.actors,
+			KeepIndexedMetadata: record.metaUnreadable, MetadataError: record.metaError})
+		if record.movie.Status == "success" {
+			outcome = "success"
+		} else if outcome != "success" {
+			outcome = "pending"
+		}
+	}
+	return movieEntries, sourceEntries, outcome
+}
+
+// applyGroupCommit counts only records whose group transaction committed.
+// indexSources is set by single-file reindexing to report refreshed NFO paths.
+func applyGroupCommit(result *Result, built []recordPlan, manualPaths map[string]bool, commit store.ScanGroupCommitResult, indexSources bool) {
+	for _, conflict := range commit.Conflicts {
+		slog.Warn("扫描发现旧索引冲突，已保留原数据", "path", conflict.Path, "reason", conflict.Reason)
+	}
+	result.Conflicts = append(result.Conflicts, commit.Conflicts...)
+	for _, record := range built {
+		switch {
+		case manualPaths[record.member.path] && commit.MovieIDs[record.member.path] > 0:
+			result.Success++
+		case !record.validSource:
+			result.Skipped++
+		case record.metaUnreadable:
+			result.UnreadableNFO++
+		case record.movie.Status == "success" || record.movie.Status == "manual":
+			result.Success++
+		default:
+			result.Pending++
+		}
+		if indexSources && record.validSource && !record.metaUnreadable && commit.MovieIDs[record.member.path] > 0 &&
+			(record.movie.Status == "success" || record.movie.Status == "manual") {
+			result.IndexedSources = append(result.IndexedSources, record.member.path)
+		}
+	}
+	result.Added += commit.Added
+	result.AddedMissingNFOIDs = append(result.AddedMissingNFOIDs, commit.AddedMissingNFOIDs...)
+	result.AddedPending += commit.AddedPending
+	result.Updated += commit.Updated
+	result.Deleted += commit.Deleted
+	result.IndexChanged = result.Added+result.Updated+result.Deleted > 0
+}
+
+func scanSingleGroup(ctx context.Context, s *store.Store, lib store.Library, key string, group []candidate, manualPaths map[string]bool, nonDestructive bool) (Result, error) {
+	var result Result
+	inputs, err := readGroupInputs(lib, key, group, false)
+	if err != nil {
+		if errors.Is(err, ErrSourceTooLarge) || errors.Is(err, nfo.ErrTooLarge) || errors.Is(err, regularfile.ErrNotRegular) {
+			result.Skipped += len(group)
+			result.Incomplete = true
+			slog.Warn("重扫跳过超限或非普通文件所在分组", "group", key, "error", err)
+			return result, nil
+		}
+		return result, err
+	}
+	built, err := buildRecords(lib, inputs, manualPaths)
+	if err != nil {
+		return result, err
+	}
+	validRecords := 0
+	for _, record := range built {
+		if record.validSource {
+			validRecords++
+		}
+	}
+	if validRecords == 0 && inputs.versionGroup && inputs.validAlternates > 0 {
+		result.Skipped += len(group)
+		result.Incomplete = true
+		slog.Warn("重扫跳过主版本无效的多版本分组", "group", key)
+		return result, nil
+	}
+	if validRecords == 0 && nonDestructive {
+		for _, record := range built {
+			if !record.validSource {
+				result.Skipped++
+			}
+		}
+		return result, nil
+	}
+	if err := inputs.stillMatches(); err != nil {
+		if errors.Is(err, ErrSourceTooLarge) || errors.Is(err, nfo.ErrTooLarge) || errors.Is(err, regularfile.ErrNotRegular) {
+			result.Skipped += len(group)
+			result.Incomplete = true
+			slog.Warn("重扫跳过超限或非普通文件所在分组", "group", key, "error", err)
+			return result, nil
+		}
+		return result, err
+	}
+	movieEntries, sourceEntries, outcome := buildGroupCommit(inputs, built)
+	fingerprint, err := inputs.fingerprint()
+	if err != nil {
+		return result, err
+	}
+	source, materials, err := inputs.updateSignatures()
+	if err != nil {
+		return result, err
+	}
+	commit, err := s.CommitScanGroupCheckedContext(ctx, lib, key, fingerprint+":"+source+":"+materials, scanFingerprintVersion, outcome, movieEntries, sourceEntries)
+	if err != nil {
+		return result, err
+	}
+	applyGroupCommit(&result, built, manualPaths, commit, true)
+	return finishIndexScan(result)
 }

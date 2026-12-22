@@ -79,11 +79,11 @@
 | 详情 | `GET /Items/:id`、`GET /Users/:uid/Items/:id` | `Id/Name/Type/ImageTags/UserData/MediaSources` |
 | 所属合集 | `GET /Items/:id/Collections`、`GET /Users/:uid/Items/:id/Collections` | 返回包含该影片的 `BoxSet` 列表（`Items`/`TotalRecordCount`）；无合集为空数组 |
 | 图片 | `GET|HEAD /Items/:id/Images/:kind[/:index]` | 匿名；ETag/缓存头有效；`CacheTag` 变化即换图；带 `maxWidth`/`maxHeight` 时按档位**向下**对齐（响应永不超过请求上限），同一输入只编码一次；缺省画质 90（对齐文档 ImageService）；查询参数 `tag` 等于当前 ImageTag 时返回 `public, max-age=31536000, immutable`（强缓存），否则按天过期 + `must-revalidate` |
-| 播放信息 | `GET|POST /Items/:id/PlaybackInfo` | 单 `MediaSources`，`DirectPlay/DirectStream=true`、`Transcoding=false`；响应按文档 `PlaybackInfoResponse` 出 `MediaSources`/`PlaySessionId`/`ErrorCode`（成功路径 `ErrorCode` 为空串） |
+| 播放信息 | `GET|POST /Items/:id/PlaybackInfo` | `MediaSources` 默认主源在前（同目录多版本见 §4.23），`DirectPlay/DirectStream=true`、`Transcoding=false`；响应按文档 `PlaybackInfoResponse` 出 `MediaSources`/`PlaySessionId`/`ErrorCode`（成功路径 `ErrorCode` 为空串）；可选 `MediaSourceId` 选中单个源 |
 | 播放上报 | `POST /Sessions/Playing`、`/Progress`、`/Stopped`、`/Playing/Ping` | **200**（无响应体）；文档 PlaystateService 对这组端点写 200；计数由会话+序号保证幂等 |
 | 续播 | `GET /Users/:uid/Items/Resume` | `UserData.PlaybackPositionTicks` 有效 |
 | 用户数据 | `POST|DELETE /Users/:uid/PlayedItems/:id`、`FavoriteItems/:id`、`Items/:id/Rating` | 返回 200 及更新后的 `UserData`；评分用查询参数 `Likes=true|false`（与文档 UserLibraryService 一致）；`UserData` 按文档 `UserItemDataDto` 输出 `Rating`（赞=10/踩=1/未评=0）、`UnplayedItemCount`（单部影片恒 0）、`Key`（等于 `ItemId`）与 `ItemId`/`ServerId`；`Likes` 作为 3.x 兼容字段保留（赞/踩输出 true/false，未评分时不出现） |
-| 流 | `GET /Videos/:id/stream`（含 `.ext`） | 302 直拉真实地址；失败 404 `NOT_FOUND` / 415 `UNSUPPORTED_MEDIA_TYPE` |
+| 流 | `GET|HEAD /Videos/:id/stream`（含 `.ext`） | 302 直拉真实地址；可选 `MediaSourceId` 选择同目录版本（§4.23），显式非法/跨影片/已删除 ID 404 不回退；失败 404 `NOT_FOUND` / 415 `UNSUPPORTED_MEDIA_TYPE` |
 
 自批次 91 起，影片/列表项在 `Collection` 非空时输出 `CollectionIds: ["boxset:<base64url(name)>"]`（Emby 客户端据此渲染“所属合集”）。
 
@@ -101,7 +101,7 @@
 
 - 影片列表（根、媒体库、合集成员）的 `Filters` 支持大小写不敏感的 `IsFavorite`、`IsUnplayed`、`IsPlayed`，多个条件取交集。已看要求当前用户 `userdata.played=1`；未看包含尚无该用户记录的影片。过滤在 SQL 计数与分页前执行，`TotalRecordCount` 为筛选后总数；同时指定已看和未看得到空列表。不将影片个人状态规则套用于文件夹收藏或跨用户查询。
 - 影片列表（含合集成员）支持逗号分隔的多键 `SortBy`，依次用于同值时的次级排序；单个 `SortOrder=Descending` 应用于所有请求键，最后恒以影片 `id ASC` 稳定分页。`SortName` 使用非空 `sortname`，为空回退 `title`；`DateCreated` 使用 `created_at`，不以自增 ID 近似时间。扁平 Movie 没有子内容新增时间，`DateLastContentAdded` 明确按 `created_at` 处理。`Year` / `ProductionYear`、`Date`、`CommunityRating` 保留对应年/首映日期/评分排序；未知键仅按标题排序，绝不插入原始 SQL。合集、Folder、流派/标签/制片商/演员实体列表仍只按名称排序，但支持 `SortOrder=Descending`，且先排序再分页；实体缓存区分排序方向。
-- `Items` 影片列表及 `Resume` 共用可选 `Fields`：`MediaSources`、`DateCreated`（同时含 `DateModified`）、`Path`、`Size`、顶层 `MediaStreams`、`PrimaryImageAspectRatio`（有海报时）。`Size` 来自 NFO 探测数据，无来源不伪造；`Size` / `MediaStreams` 可独立请求，无需同时请求 `MediaSources`。`MediaSources` 仍附带已知的 `Bitrate/Container/Size`。不请求可选字段时不新增它们；影片详情既有的默认字段不受影响。列表缓存包含完整 Fields 身份，流地址凭据只在发送当前会话响应时附加，不进入共享 DTO 缓存。
+- `Items` 影片列表及 `Resume` 共用可选 `Fields`：`MediaSources`、`DateCreated`（同时含 `DateModified`）、`Path`、`Size`、顶层 `MediaStreams`、`PrimaryImageAspectRatio`（有海报时）。`Size` 来自 NFO 探测数据，无来源不伪造；`Size` / `MediaStreams` 可独立请求，无需同时请求 `MediaSources`。`MediaSources` 仍附带已知的 `Bitrate/Container/Size`；同目录多版本时 `Fields=MediaSources` 返回主源在前加各备用源，顶层 `MediaStreams`/`Size`/`Container`/`Bitrate` 仍取主源（§4.23）。不请求可选字段时不新增它们；影片详情既有的默认字段不受影响。列表缓存包含完整 Fields 身份，流地址凭据只在发送当前会话响应时附加，不进入共享 DTO 缓存。
 - 条目列表/详情（含 `Resume`、Views、Folder、合集及实体列表）支持 `EnableImageTypes` 与 `ImageTypeLimit` 的 JSON 图片元数据筛选。`EnableImageTypes` 为大小写不敏感的逗号列表，未给或空值保留全部类型；只保留所选类型的 `ImageTags`，不选 `Backdrop` 时背景图数组为空。`ImageTypeLimit` 缺省不限制，非负整数按每种类型限制数量（单值标签至多一张，背景图按原索引顺序截断），0 清空图片标签/背景数组；空值、负数、非法数字或溢出返回 400。背景首图标签与数组首项保持一致。筛选仅作用于解码后的响应副本，不污染共享缓存、不改变图片字节端点或重新编号图片。
 
 查询用户、父级与实体搜索（批次 108）：
@@ -493,6 +493,18 @@
 - **远控（Play/Playstate/GeneralCommand）明确缺口：**握手只有用户凭据与可选 `deviceId`，没有可校验的 session/PlaySessionId；`GET /Sessions` 的 `Id` 是客户端播放上报的 `PlaySessionId`，`AuthenticationResult.SessionInfo.Id` 每次登录随机生成且不落库；同一用户/设备可同时存在多个 WS 连接；`SupportsRemoteControl` 恒为 `false`、`SupportedCommands` 恒为 `[]`，`POST /Sessions/Capabilities` 与 `/Sessions/Capabilities/Full` 仍是 no-op。因此无法把 WS 连接精确绑定到某个可控会话，本服务不发送 `Play`/`Playstate`/`GeneralCommand`，不按用户广播伪装远控，也未新增带 `{Id}` 的远控 REST 端点（`POST /Sessions/{Id}/Command*`、`POST /Sessions/{Id}/Playing`、`POST /Sessions/{Id}/Playing/{Command}`、`POST /Sessions/{Id}/System/{Command}`）；既有 `POST /Sessions/Playing*` 仍只是客户端播放上报。后续若实现远控，需要先有可持久化的设备会话表并在握手/能力上报中携带可验证的 session 标识。
 - 生命周期：连接登记进入现有后台 worker 准入与等待；停机发送 `ServerShuttingDown` 并关闭，`WaitBackground` 可等待处理 handler 退出。客户端断开后由 hub 清理，不泄漏连接。
 - 回归测试：`internal/server/websocket_test.go`（真实 HTTP 升级、帧、鉴权、事件隔离、无写入不通知、凭据重验证、关停/断开清理、超限入站、URL 日志脱敏）；路由与 scope 冻结在 `api_contract_test.go`、`api_key_scope_test.go`。
+
+### 4.23 同目录 STRM 多版本（2026-12-22）
+
+- **目录约定（仅同目录、仅以下形式）**：主锚点为 `<folder>/<folder>.strm`（无 `-CD` 后缀，文件名去扩展名后与目录名精确相同）；只有存在主锚点时，同目录下 `<folder>-C.strm`、`<folder>-U.strm`（C/U 白名单，大小写不敏感，版本名规范化为大写 `C`/`U`）及 Emby 标准分隔 `<folder> - <label>.strm`（` - ` 前后格式固定，`label` 去空白后非空，版本名即 `label`）才作为该主影片的备用版本。其它紧凑后缀（如 `-D`、`-C2`、空格变体等）、同名不同目录文件不会并入版本组，仍按普通 `.strm` 独立发现；无主锚点的目录不猜测版本组，全部按常规扫描。并列目录布局（如 `Movie/` 与 `Movie - 4K/`）不兼容、不查找、不迁移，也不能据此保留或迁移旧并列条目的用户状态。
+- **与 CD 分段互不混排**：带 `-CD<数字>` 的 `.strm` 永不进入版本组，原有 CD 分组/主分段/`AdditionalParts`/`RescanOne` 单独扫描语义不变，本版本不做版本与 multipart 混排；同一目录同时存在 CD 文件与版本文件时按各自规则独立分组。
+- **数据归属**：主影片唯一保留原数据库 ID、主 STRM、NFO/海报/背景图等元数据与图片，以及原有 CD `AdditionalParts`（版本组与 CD 分段是两个独立组，不能混排）；备用版本是依附数据（版本名/路径/容器，持久化在 `movies.alternate_versions` JSON 列，迁移 27），不生成 `movies` 行，也不写入 `AdditionalParts`。主 NFO 仍由现有刮削/编辑/扫描流程维护；备用版本不读取 NFO 生成元数据。
+- **扫描语义**：全量、增量与 `RescanOne`/`ReindexOne` 采用同口径版本组构建；批量刮削 `RefreshScrapeWrites` 只做定向索引更新，保留已存版本列并失效该路径的旧扫描基线，不重新分组或扫描同目录版本，之后由增量或全量扫描按当前文件重建版本组。版本组作为一个 scan group 原子提交（主路径 + 各备用路径均登记依赖与期望 ID）；任一成员的读取内容/指纹变化会触发组重建与基线刷新，索引版本仅在本次提交产生实际新增、更新或删除时推进——仅组指纹变化而电影行/版本列表未变时不一定推进索引版本。未变化组仍零写跳过（不提交、不报告冲突）。备用版本列表中的每个路径都作为依赖保留在基线里，因此删除/失效后再恢复能触发增量重建。备用文件仅在其 STRM 首行是合法 `http(s)://` 时公布为版本；无效协议的备用文件不公布，但仍作为依赖保留在基线中，避免增量漏恢复。主文件不是有效 HTTP 且同组存在至少一个有效 HTTP 备用版本时，整组跳过并保留旧索引/基线（若存在），扫描结果 `incomplete=true`、`skipped` 按组成员计数并记录 WARN，不提交空主版本，也不把有效备用版改造成独立电影行；不存在有效备用版本时按既有单文件/组规则处理（破坏性扫描不保留无效旧行，`ReindexOne` 等非破坏性重扫跳过）。
+- **旧同目录重复条目保护**：若此前同目录文件曾各自登记为独立电影（无主锚点时的旧索引），新增主锚点后合并时，若旧行在版本依赖路径上且存在实际 `userdata`、`playback_sessions` 播放历史或 `status=manual`（人工录入元数据），该旧行不自动删除：事务内保留原行及其用户数据，本次组重建提交的扫描结果 `conflicts` 报告该路径与原因（`用户数据或播放历史` / `人工录入元数据`），主影片版本列表不包含该路径；同组其余无使用痕迹的旧重复行按当前逻辑在已证实组事务内淘汰。保护范围仅冲突路径，不表示整个旧组原封不动；未冲突成员照常合并。冲突旧行仍保持独立影片可见/可播放；仅在组重建提交时报告冲突，未变化组按 unchanged 跳过不重复报告，人工处理前旧行一直保留。
+- **MediaSource 表示**：`GET /Items/:id`、`GET /Users/:uid/Items/:id`、`Fields=MediaSources` 的列表/`Resume`/`Latest`（以及 `PlaybackInfo` 默认响应）中，`MediaSources` 默认主源在前、备用版本随后（按版本名/路径稳定排序）。主源保持原有 ID `mediasource_<movieID>`、Path、名称及 NFO 流参数不变。每个备用版本有稳定的非序号 ID `mediasource_alt_<sha256(path) 前 8 字节 hex>`（不随顺序、扫描次数变化）；`ItemId` 恒为数字 canonical 影片 ID；`Name` 为版本名（`C`/`U`/label）；`Path` 为该版本实际 `.strm` 服务端路径；`Container` 来自该 STRM 的 URL 扩展名（不借用主源）；`DirectStreamUrl` 指向 `/Videos/{movieID}/stream?MediaSourceId=<versionID>&Static=true`（保留相对路径，响应时按当前请求凭据附加 `api_key`，不写入共享 DTO 缓存）。备用版本无自身探测缓存（per-STRM `mediainfo.json` sidecar）时 `MediaStreams` 仅通用视频轨、`RunTimeTicks=0`、不伪造 `Size`/`Bitrate`，不得借用主文件的音轨/时长/容器；顶层 `MediaStreams`/`Size`/`Container`/`Bitrate`/`RunTimeTicks` 仍取主源。
+- **播放选择**：`GET|HEAD /Videos/:id/stream[.ext]` 不传 `MediaSourceId` 或传 `mediasource_<id>` 播主源；传已索引备用版本 ID 播对应 STRM 并 302 到该版本真实地址；显式传入未知、跨影片、已删除或格式非法的 ID 一律 404 `NOT_FOUND` 且不设置 `Location`，不回退主源。虚拟 CD 分段 ID（`part-<movieID>-<part>`）保持既有行为，仅接受其自身 `mediasource_<partID>`。未授权媒体库仍 404，匿名仍 401。
+- **PlaybackInfo**：`GET|POST /Items/:id/PlaybackInfo`（及 `/Users/:uid/Items/:id/PlaybackInfo`）支持 `MediaSourceId`：GET 可在 query 传入，POST 可在 query 或 JSON 字符串字段 `MediaSourceId` 中传入；同时给出且非空时两者必须一致，冲突返回 400，一致时按该 ID 选择。给出有效选择时仅返回选中源的 `MediaSources`（仍为数组）及 `PlaySessionId`/`ErrorCode` 三字段；不传或为空时返回完整列表（主源在前）。选择无效/跨影片/已删除返回 404，不回退主列表或主源。响应仍不按 `DeviceProfile` 转码协商，`DirectPlay/DirectStream=true`、`Transcoding=false` 不变。
+- **用户状态与预览**：用户状态（收藏、已看、播放进度、播放历史）本轮仍按影片共享，不做版本级进度，也不提供后台版本管理 UI/编辑接口。预览（`ThumbnailSet`、`index.bif`/sprite）仍只针对主版本；sprite 端点 `MediaSourceId` 仅接受既有主源 `mediasource_<movieID>`（或省略），不会把主预览当作备用版本预览或反之。
 
 ## 5. 变更规则（v2）
 

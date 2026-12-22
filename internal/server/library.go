@@ -1826,7 +1826,14 @@ func (a *App) applyItemFields(item gin.H, m store.Movie, fields itemFields, c *g
 	if !fields.mediaSources && !fields.mediaStreams && !fields.size {
 		return
 	}
-	source := a.mediaSource(m, c)
+	var source gin.H
+	var sources []gin.H
+	if fields.mediaSources {
+		sources = a.mediaSources(m, c)
+		source = sources[0]
+	} else {
+		source = a.mediaSource(m, c)
+	}
 	if fields.mediaStreams {
 		item["MediaStreams"] = source["MediaStreams"]
 	}
@@ -1839,7 +1846,7 @@ func (a *App) applyItemFields(item gin.H, m store.Movie, fields itemFields, c *g
 		return
 	}
 	setItemRuntime(item, source["RunTimeTicks"].(int64))
-	item["MediaSources"] = []gin.H{source}
+	item["MediaSources"] = sources
 	for _, name := range []string{"Bitrate", "Container", "Size"} {
 		if value, ok := source[name]; ok {
 			item[name] = value
@@ -2283,9 +2290,10 @@ func (a *App) embyItemDetail(m store.Movie, d store.UserData, c *gin.Context) gi
 		item["PartCount"] = 1
 	}
 
-	source := a.mediaSourceFor(m, strconv.FormatInt(m.ID, 10), m.SourcePath, c)
+	sources := a.mediaSources(m, c)
+	source := sources[0]
 	setItemRuntime(item, source["RunTimeTicks"].(int64))
-	item["MediaSources"] = []gin.H{source}
+	item["MediaSources"] = sources
 	// 顶层 MediaStreams 与首个媒体的 MediaStreams 同源（实测两者相等）。
 	streams, _ := source["MediaStreams"].([]gin.H)
 	item["MediaStreams"] = streams

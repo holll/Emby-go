@@ -46,10 +46,19 @@ type ScanGroupMovie struct {
 // NFO 恢复可解析后由扫描清除，不干扰刮削结论。
 const ScanNFONotePrefix = "[NFO 不可读] "
 
+// ScanConflict reports an old indexed row on a group dependency path that was
+// kept because deleting it would erase user data, playback history or operator
+// metadata. The row is left as an independent movie and the group continues.
+type ScanConflict struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
 // ScanGroupCommitResult reports the business rows touched by one group commit.
 type ScanGroupCommitResult struct {
 	MovieIDs           map[string]int64
 	AddedMissingNFOIDs []int64
+	Conflicts          []ScanConflict
 	Added              int
 	AddedPending       int
 	Updated            int
@@ -206,6 +215,43 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 			return err
 		}
 
+		// Protected old rows on dependency paths are kept rather than deleted.
+		// The primary's version list drops such paths so the same file does not
+		// appear as both a version and an independent movie.
+		moviePaths := make(map[string]bool, len(movies))
+		for _, entry := range movies {
+			moviePaths[entry.Movie.SourcePath] = true
+		}
+		protected := make(map[string]protectedMovie)
+		for _, source := range sources {
+			if source.Role != "version" || moviePaths[source.Path] {
+				continue
+			}
+			var id, rowLibrary int64
+			var status string
+			err := tx.QueryRow(`SELECT id, library_id, status FROM movies WHERE source_path = ?`, source.Path).Scan(&id, &rowLibrary, &status)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if rowLibrary != libraryID {
+				continue
+			}
+			if status == "manual" {
+				protected[source.Path] = protectedMovie{id: id, reason: "人工录入元数据"}
+				continue
+			}
+			var used bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM userdata WHERE movie_id=?) OR EXISTS(SELECT 1 FROM playback_sessions WHERE movie_id=?)`, id, id).Scan(&used); err != nil {
+				return err
+			}
+			if used {
+				protected[source.Path] = protectedMovie{id: id, reason: "用户数据或播放历史"}
+			}
+		}
+
 		for _, entry := range movies {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -215,6 +261,7 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 			if err := tx.QueryRow(`SELECT id, library_id, status FROM movies WHERE source_path = ?`, entry.Movie.SourcePath).Scan(&previousID, &previousLibrary, &previousStatus); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
+			entry.Movie.AlternateVersions = filterProtectedVersions(entry.Movie.AlternateVersions, protected)
 			if entry.KeepIndexedMetadata && previousID.Valid {
 				// The sidecar exists but cannot be parsed. That is a read failure,
 				// not an instruction to erase metadata: keep the row visible with
@@ -226,7 +273,11 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 				if err != nil {
 					return err
 				}
-				if changed {
+				versionsChanged, err := syncAlternateVersionsTx(tx, previousID.Int64, entry.Movie.AlternateVersions)
+				if err != nil {
+					return err
+				}
+				if changed || versionsChanged {
 					result.Updated++
 				}
 				result.MovieIDs[entry.Movie.SourcePath] = previousID.Int64
@@ -243,7 +294,11 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 					if err != nil {
 						return err
 					}
-					if changed {
+					versionsChanged, err := syncAlternateVersionsTx(tx, previousID.Int64, entry.Movie.AlternateVersions)
+					if err != nil {
+						return err
+					}
+					if changed || versionsChanged {
 						result.Updated++
 					}
 					result.MovieIDs[entry.Movie.SourcePath] = previousID.Int64
@@ -261,6 +316,9 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 			}
 			id, err := upsertMovieTx(tx, entry.Movie, entry.Size, entry.Mtime, false)
 			if err != nil {
+				return err
+			}
+			if _, err := syncAlternateVersionsTx(tx, id, entry.Movie.AlternateVersions); err != nil {
 				return err
 			}
 			if err := updateScanActorsTx(tx, id, entry.Actors); err != nil {
@@ -295,12 +353,33 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 			result.MovieIDs[entry.Movie.SourcePath] = id
 		}
 
-		// Still-present manual records stay under operator control, including
-		// a CD2 that has just become another movie's part. Carry their identity
-		// into both the result and baseline so final reconciliation retains it.
+		// Protected version rows stay under their existing identity, including
+		// manual records or rows carrying user/playback state. Carry their IDs
+		// into the result and baseline so final reconciliation retains them.
 		for _, source := range sources {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if _, keeps := result.MovieIDs[source.Path]; keeps {
+				continue
+			}
+			item, ok := protected[source.Path]
+			if !ok {
+				continue
+			}
+			result.MovieIDs[source.Path] = item.id
+			result.Conflicts = append(result.Conflicts, ScanConflict{Path: source.Path, Reason: item.reason})
+		}
+
+		// Non-version sources keep the original rule: a still-present manual
+		// record stays under operator control, including a CD2 that has just
+		// become another movie's part. Other old rows are replaced normally.
+		for _, source := range sources {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if source.Role == "version" {
+				continue
 			}
 			if _, keeps := result.MovieIDs[source.Path]; keeps {
 				continue
@@ -371,6 +450,41 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 		s.publishVersion(version)
 	}
 	return result, nil
+}
+
+type protectedMovie struct {
+	id     int64
+	reason string
+}
+
+func filterProtectedVersions(versions []AlternateVersion, protected map[string]protectedMovie) []AlternateVersion {
+	if len(versions) == 0 {
+		return versions
+	}
+	kept := make([]AlternateVersion, 0, len(versions))
+	for _, version := range versions {
+		if _, ok := protected[version.Path]; !ok {
+			kept = append(kept, version)
+		}
+	}
+	return kept
+}
+
+func syncAlternateVersionsTx(tx *sql.Tx, id int64, versions []AlternateVersion) (bool, error) {
+	if versions == nil {
+		versions = []AlternateVersion{}
+	}
+	encoded, err := json.Marshal(versions)
+	if err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`UPDATE movies SET alternate_versions=?, updated_at=? WHERE id=? AND COALESCE(alternate_versions,'[]')<>?`,
+		string(encoded), time.Now().UTC().Format(time.RFC3339), id, string(encoded))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // updateManualScanStructureTx refreshes disk-derived playback structure without

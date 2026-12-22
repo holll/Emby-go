@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -668,9 +669,12 @@ func (a *App) playback(c *gin.Context) {
 	if !a.validQueryUser(c) {
 		return
 	}
+	querySourceID := c.Query("MediaSourceId")
+	bodySourceID := ""
 	if c.Request.Method == http.MethodPost {
 		var request struct {
-			UserID string `json:"UserId"`
+			UserID        string `json:"UserId"`
+			MediaSourceID string `json:"MediaSourceId"`
 		}
 		decoder := json.NewDecoder(c.Request.Body)
 		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
@@ -689,14 +693,28 @@ func (a *App) playback(c *gin.Context) {
 				return
 			}
 		}
+		bodySourceID = request.MediaSourceID
+	}
+	requestedSourceID := querySourceID
+	if querySourceID != "" && bodySourceID != "" && querySourceID != bodySourceID {
+		apiError(c, http.StatusBadRequest, "conflicting MediaSourceId")
+		return
+	}
+	if bodySourceID != "" {
+		requestedSourceID = bodySourceID
 	}
 	movie, sourcePath, id, ok := a.resolvePlaybackTarget(c.Param("id"))
 	if !ok || !movie.IsVisible() || !a.canViewMovie(c, movie) || (movie.SourceProtocol != "http" && movie.SourceProtocol != "https") {
 		apiError(c, http.StatusNotFound, "not found")
 		return
 	}
+	sources, ok := a.playbackSources(movie, id, sourcePath, requestedSourceID, c)
+	if !ok {
+		apiError(c, http.StatusNotFound, "media source not found")
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"MediaSources":  []gin.H{a.mediaSourceFor(movie, id, sourcePath, c)},
+		"MediaSources":  sources,
 		"PlaySessionId": randomSessionID(),
 		// 成功路径按文档给空错误码（PlaybackErrorCode 枚举，空串表示无错误）。
 		"ErrorCode": "",
@@ -722,17 +740,65 @@ func (a *App) resolvePlaybackTarget(rawID string) (store.Movie, string, string, 
 	return movie, movie.SourcePath, rawID, true
 }
 
-// mediaSource 构造 Emby 契约下的 MediaSource。
-// Path 是 .strm 在服务器上的文件路径，DirectStreamUrl 是指向本服务流端点、
-// 由该端点 302 直拉真实地址的相对路径——两者含义不同，客户端各取所需。
 func (a *App) mediaSource(m store.Movie, c *gin.Context) gin.H {
-	return a.mediaSourceFor(m, strconv.FormatInt(m.ID, 10), m.SourcePath, c)
+	id := strconv.FormatInt(m.ID, 10)
+	return a.mediaSourceFor(m, id, "mediasource_"+id, m.SourcePath, "", m.SourceContainer, c)
 }
 
-func (a *App) mediaSourceFor(m store.Movie, id, sourcePath string, c *gin.Context) gin.H {
-	stream := streamURL(id)
-	mediaSourceId := "mediasource_" + id
-	directStream := authenticatedStreamURL(stream+"?MediaSourceId="+mediaSourceId+"&Static=true", requestToken(c))
+// mediaSources keeps the primary source first and appends stored alternate
+// versions in their stable order. Path is the .strm on the server while
+// DirectStreamUrl points at this service's stream endpoint (which 302s to the
+// real URL); clients use each for its own purpose.
+func (a *App) mediaSources(m store.Movie, c *gin.Context) []gin.H {
+	id := strconv.FormatInt(m.ID, 10)
+	sources := make([]gin.H, 0, 1+len(m.AlternateVersions))
+	sources = append(sources, a.mediaSource(m, c))
+	for _, version := range m.AlternateVersions {
+		sources = append(sources, a.mediaSourceFor(m, id, alternateMediaSourceID(version.Path), version.Path, version.Name, version.Container, c))
+	}
+	return sources
+}
+
+func alternateMediaSourceID(path string) string {
+	sum := sha256.Sum256([]byte(path))
+	return "mediasource_alt_" + hex.EncodeToString(sum[:8])
+}
+
+func resolveMovieMediaSource(m store.Movie, requested string) (sourcePath, mediaSourceID, displayName, container string, ok bool) {
+	mainID := "mediasource_" + strconv.FormatInt(m.ID, 10)
+	if requested == "" || requested == mainID {
+		return m.SourcePath, mainID, "", m.SourceContainer, true
+	}
+	for _, version := range m.AlternateVersions {
+		if alternateMediaSourceID(version.Path) == requested {
+			return version.Path, requested, version.Name, version.Container, true
+		}
+	}
+	return "", "", "", "", false
+}
+
+func (a *App) playbackSources(m store.Movie, rawID, defaultPath, requested string, c *gin.Context) ([]gin.H, bool) {
+	if _, _, part := parseVirtualPartID(rawID); part {
+		mediaSourceID := "mediasource_" + rawID
+		if requested != "" && requested != mediaSourceID {
+			return nil, false
+		}
+		return []gin.H{a.mediaSourceFor(m, rawID, mediaSourceID, defaultPath, "", m.SourceContainer, c)}, true
+	}
+	if requested == "" {
+		return a.mediaSources(m, c), true
+	}
+	sourcePath, mediaSourceID, name, container, ok := resolveMovieMediaSource(m, requested)
+	if !ok {
+		return nil, false
+	}
+	id := strconv.FormatInt(m.ID, 10)
+	return []gin.H{a.mediaSourceFor(m, id, mediaSourceID, sourcePath, name, container, c)}, true
+}
+
+func (a *App) mediaSourceFor(m store.Movie, sourceID, mediaSourceID, sourcePath, displayName, container string, c *gin.Context) gin.H {
+	stream := streamURL(sourceID)
+	directStream := authenticatedStreamURL(stream+"?MediaSourceId="+mediaSourceID+"&Static=true", requestToken(c))
 	// 主文件取 NFO 的 streamdetails，分段取它自己的 mediainfo.json；
 	// 两者都没有时才给通用视频轨。
 	entry := a.sourceMediaInfo(m, sourcePath)
@@ -751,13 +817,16 @@ func (a *App) mediaSourceFor(m store.Movie, id, sourcePath string, c *gin.Contex
 	if strings.TrimSpace(mediaPath) == "" {
 		mediaPath = directStream
 	}
+	if displayName == "" {
+		displayName = mediaSourceName(m, sourcePath)
+	}
 	source := gin.H{
-		"Id":                         mediaSourceId,
-		"Name":                       mediaSourceName(m, sourcePath),
+		"Id":                         mediaSourceID,
+		"Name":                       displayName,
 		"Path":                       mediaPath,
 		"DirectStreamUrl":            directStream,
 		"Protocol":                   "Http",
-		"Container":                  m.SourceContainer,
+		"Container":                  container,
 		"IsRemote":                   true,
 		"HasMixedProtocols":          false,
 		"Type":                       "Default",
@@ -770,7 +839,7 @@ func (a *App) mediaSourceFor(m store.Movie, id, sourcePath string, c *gin.Contex
 		"RequiresClosing":            false,
 		"RequiresLooping":            false,
 		"IsInfiniteStream":           false,
-		"ItemId":                     id,
+		"ItemId":                     sourceID,
 		"AddApiKeyToDirectStreamUrl": false,
 		"MediaStreams":               streams,
 		"DefaultAudioStreamIndex":    -1,
@@ -1446,10 +1515,27 @@ func randomSessionID() string {
 }
 
 func (a *App) stream(c *gin.Context) {
-	movie, sourcePath, _, ok := a.resolvePlaybackTarget(c.Param("id"))
+	rawID := c.Param("id")
+	movie, sourcePath, _, ok := a.resolvePlaybackTarget(rawID)
 	if !ok || !movie.IsVisible() || !a.canViewMovie(c, movie) {
 		apiError(c, http.StatusNotFound, "not found")
 		return
+	}
+	requested := c.Query("MediaSourceId")
+	if requested != "" {
+		if _, _, part := parseVirtualPartID(rawID); part {
+			if requested != "mediasource_"+rawID {
+				apiError(c, http.StatusNotFound, "media source not found")
+				return
+			}
+		} else {
+			selectedPath, _, _, _, found := resolveMovieMediaSource(movie, requested)
+			if !found {
+				apiError(c, http.StatusNotFound, "media source not found")
+				return
+			}
+			sourcePath = selectedPath
+		}
 	}
 	raw, err := scanner.ReadSource(sourcePath)
 	if err != nil {

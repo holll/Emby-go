@@ -1,7 +1,9 @@
 package scanner
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
@@ -55,16 +57,18 @@ type Result struct {
 	Success        int             `json:"success"`
 	Pending        int             `json:"pending"`
 	// 组级增量扫描统计。full 也会写入基线，因此这两组字段对两种模式都有效。
-	Mode             string `json:"mode,omitempty"`
-	GroupsTotal      int    `json:"groups_total,omitempty"`
-	GroupsDone       int    `json:"groups_done,omitempty"`
-	UnchangedGroups  int    `json:"unchanged_groups,omitempty"`
-	Added            int    `json:"added,omitempty"`
-	Updated          int    `json:"updated,omitempty"`
-	Deleted          int    `json:"deleted,omitempty"`
-	IndexChanged     bool   `json:"index_changed,omitempty"`
-	CleanupPerformed bool   `json:"cleanup_performed"`
-	Incomplete       bool   `json:"incomplete,omitempty"`
+	Mode            string `json:"mode,omitempty"`
+	GroupsTotal     int    `json:"groups_total,omitempty"`
+	GroupsDone      int    `json:"groups_done,omitempty"`
+	UnchangedGroups int    `json:"unchanged_groups,omitempty"`
+	Added           int    `json:"added,omitempty"`
+	Updated         int    `json:"updated,omitempty"`
+	Deleted         int    `json:"deleted,omitempty"`
+	// Conflicts reports protected old rows kept on group dependency paths.
+	Conflicts        []store.ScanConflict `json:"conflicts,omitempty"`
+	IndexChanged     bool                 `json:"index_changed,omitempty"`
+	CleanupPerformed bool                 `json:"cleanup_performed"`
+	Incomplete       bool                 `json:"incomplete,omitempty"`
 	// Skipped counts non-HTTP sources and members of oversized/non-regular input groups.
 	// Rejected inputs preserve their old index; Incomplete prevents cleanup.
 	Skipped int `json:"skipped"`
@@ -82,11 +86,13 @@ type Result struct {
 }
 
 type candidate struct {
-	path     string
-	info     os.FileInfo
-	base     string
-	part     int
-	groupKey string
+	path        string
+	info        os.FileInfo
+	base        string
+	part        int
+	groupKey    string
+	anchor      bool
+	versionName string
 }
 
 // scanOptions 一次扫描的上下文。
@@ -142,13 +148,38 @@ func rescanOne(s *store.Store, lib store.Library, strmPath string, nonDestructiv
 	if err != nil {
 		return result, err
 	}
-	opts := scanOptions{manualPaths: manualPaths, indexedSources: &result.IndexedSources, nonDestructive: nonDestructive}
-
 	item := scanCandidateForPath(strmPath)
 	item.info = info
-
+	group, err := collectGroup(item)
+	if err != nil {
+		return result, err
+	}
+	if len(group) == 0 {
+		return result, fmt.Errorf("empty group %s", strmPath)
+	}
+	// Version groups and anchors that still carry stored versions go through
+	// the same group commit as library scans. Everything else keeps the
+	// original single-file entry: non-stacked CD members are independent rows,
+	// so oversize/non-HTTP handling must stay per-member.
+	versionGroup := false
+	for _, member := range group {
+		if member.versionName != "" {
+			versionGroup = true
+			break
+		}
+	}
+	if !versionGroup {
+		hasVersions, err := movieHasVersions(s, strmPath)
+		if err != nil {
+			return result, err
+		}
+		versionGroup = hasVersions
+	}
+	if versionGroup {
+		return scanSingleGroup(context.Background(), s, lib, group[0].groupKey, group, manualPaths, nonDestructive)
+	}
+	opts := scanOptions{manualPaths: manualPaths, indexedSources: &result.IndexedSources, nonDestructive: nonDestructive}
 	paths := make(map[string]struct{})
-	group := collectGroup(item)
 	if err := scanGroup(s, lib, group, opts, &result, paths); err != nil {
 		if errors.Is(err, ErrSourceTooLarge) || errors.Is(err, nfo.ErrTooLarge) || errors.Is(err, regularfile.ErrNotRegular) {
 			result.Skipped += len(group)
@@ -159,6 +190,21 @@ func rescanOne(s *store.Store, lib store.Library, strmPath string, nonDestructiv
 		return result, err
 	}
 	return finishIndexScan(result)
+}
+
+func movieHasVersions(s *store.Store, strmPath string) (bool, error) {
+	id, err := s.MovieIDByPath(strmPath)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	movie, err := s.Movie(id)
+	if err != nil {
+		return false, err
+	}
+	return len(movie.AlternateVersions) > 0, nil
 }
 
 func scanCandidateForPath(path string) candidate {
@@ -181,15 +227,100 @@ func finishIndexScan(result Result) (Result, error) {
 	return result, nil
 }
 
-// collectGroup 找到与目标候选同一 CD 分组的所有文件；非分集文件只返回它自己。
-// 分组必须从磁盘现读：AdditionalParts 依赖同目录里实际存在的 CD2..CDn。
-func collectGroup(target candidate) []candidate {
-	if target.part == 0 {
-		return []candidate{target}
+// alternateVersionName maps a sibling STRM stem to a whitelisted same-directory
+// alternate label. Only exact <folder>-C / <folder>-U and Emby's
+// "<folder> - <label>" form join the version group.
+func alternateVersionName(stem, folder string) (string, bool) {
+	for _, suffix := range []string{"-C", "-U"} {
+		if strings.EqualFold(stem, folder+suffix) {
+			return strings.ToUpper(suffix[1:]), true
+		}
 	}
-	entries, err := os.ReadDir(filepath.Dir(target.path))
+	if strings.HasPrefix(stem, folder+" - ") {
+		label := strings.TrimSpace(stem[len(folder)+3:])
+		if label != "" {
+			return label, true
+		}
+	}
+	return "", false
+}
+
+// assignVersionGroups marks the folder's exact-name main anchor and its
+// eligible alternate siblings. Candidate order must be deterministic.
+func assignVersionGroups(items []candidate) {
+	if len(items) == 0 {
+		return
+	}
+	folder := filepath.Base(filepath.Dir(items[0].path))
+	anchor := -1
+	for i := range items {
+		if items[i].part == 0 && items[i].base == folder {
+			anchor = i
+			break
+		}
+	}
+	if anchor < 0 {
+		return
+	}
+	anchorPath := items[anchor].path
+	items[anchor].groupKey = anchorPath
+	items[anchor].anchor = true
+	for i := range items {
+		if i == anchor {
+			continue
+		}
+		if name, ok := alternateVersionName(items[i].base, folder); ok {
+			items[i].groupKey = anchorPath
+			items[i].versionName = name
+		}
+	}
+}
+
+// collectGroup finds all files that belong to the target's group. CD targets
+// collect CD parts only (never version siblings); other targets collect their
+// same-directory version group, or themselves when no anchor applies.
+// Directory listing failures are returned: a temporary read error must not
+// shrink a group's dependency set or let a commit proceed.
+func collectGroup(target candidate) ([]candidate, error) {
+	dir := filepath.Dir(target.path)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return []candidate{target}
+		return nil, err
+	}
+	if target.part == 0 {
+		var items []candidate
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".strm") {
+				continue
+			}
+			path := filepath.Join(dir, entry.Name())
+			item := scanCandidateForPath(path)
+			if item.part > 0 {
+				continue
+			}
+			if path == target.path {
+				item = target // Legacy single-file scans still use the target's stat.
+			}
+			items = append(items, item)
+		}
+		if len(items) == 0 {
+			return []candidate{target}, nil
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].path < items[j].path })
+		assignVersionGroups(items)
+		for _, item := range items {
+			if item.path != target.path {
+				continue
+			}
+			group := make([]candidate, 0)
+			for _, member := range items {
+				if member.groupKey == item.groupKey {
+					group = append(group, member)
+				}
+			}
+			return group, nil
+		}
+		return []candidate{target}, nil
 	}
 	group := []candidate{target}
 	want := strings.ToLower(target.base)
@@ -202,18 +333,18 @@ func collectGroup(target candidate) []candidate {
 		if match == nil || strings.ToLower(match[1]) != want {
 			continue
 		}
-		path := filepath.Join(filepath.Dir(target.path), entry.Name())
+		path := filepath.Join(dir, entry.Name())
 		if path == target.path {
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil {
-			continue
+			return nil, err
 		}
 		group = append(group, candidate{path: path, info: info, base: match[1],
 			part: parsePart(match[2]), groupKey: target.groupKey})
 	}
-	return group
+	return group, nil
 }
 
 func stackedGroup(group []candidate) (candidate, []candidate, bool) {
@@ -238,7 +369,15 @@ func stackedGroup(group []candidate) (candidate, []candidate, bool) {
 	return primary, parts, true
 }
 
-// scanGroup shares CD stacking between library scans and single-file reindexing.
+func containerForSource(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return ""
+	}
+	return container(u.Path)
+}
+
+// scanGroup shares CD stacking between legacy single-file reindexing.
 // Progress reporting and missing-source reconciliation remain with the caller.
 func scanGroup(s *store.Store, lib store.Library, group []candidate, opts scanOptions, result *Result, paths map[string]struct{}) error {
 	primary, parts, ok := stackedGroup(group)

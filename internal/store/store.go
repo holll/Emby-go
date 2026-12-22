@@ -59,40 +59,41 @@ type Library struct {
 }
 
 type Movie struct {
-	ID              int64  `json:"id"`
-	LibraryID       int64  `json:"library_id"`
-	SourcePath      string `json:"source_path"`
-	SourceProtocol  string `json:"source_protocol"`
-	SourceContainer string `json:"source_container"`
-	Status          string
-	NFOPath         string
-	OutputDir       string
-	Number          string
-	Title           string
-	OriginalTitle   string
-	Plot            string
-	Year            int
-	Premiere        string
-	Rating          float64
-	Director        string
-	Series          string
-	Maker           string
-	Label           string
-	Collection      string `json:"collection"` // NFO <set><name>：所属合集（BoxSet）
-	Genres          []string
-	Tags            []string
-	AutoMarks       []string `json:"auto_marks"` // Scraper-owned provenance; ordinary indexing never writes it.
-	Studios         []string
-	Taglines        []string
-	OfficialRating  string `json:"official_rating"` // NFO <mpaa>
-	SortName        string `json:"sortname"`        // NFO <sorttitle>
-	ProviderID      string `json:"provider_id"`     // NFO uniqueid type=metatube
-	PosterPath      string
-	BackdropPath    string
-	ExtraBackdrops  []string // Absolute extrafanart paths in natural numeric order.
-	LandscapePath   string
-	RuntimeSeconds  int64
-	AdditionalParts []string
+	ID                int64  `json:"id"`
+	LibraryID         int64  `json:"library_id"`
+	SourcePath        string `json:"source_path"`
+	SourceProtocol    string `json:"source_protocol"`
+	SourceContainer   string `json:"source_container"`
+	Status            string
+	NFOPath           string
+	OutputDir         string
+	Number            string
+	Title             string
+	OriginalTitle     string
+	Plot              string
+	Year              int
+	Premiere          string
+	Rating            float64
+	Director          string
+	Series            string
+	Maker             string
+	Label             string
+	Collection        string `json:"collection"` // NFO <set><name>：所属合集（BoxSet）
+	Genres            []string
+	Tags              []string
+	AutoMarks         []string `json:"auto_marks"` // Scraper-owned provenance; ordinary indexing never writes it.
+	Studios           []string
+	Taglines          []string
+	OfficialRating    string `json:"official_rating"` // NFO <mpaa>
+	SortName          string `json:"sortname"`        // NFO <sorttitle>
+	ProviderID        string `json:"provider_id"`     // NFO uniqueid type=metatube
+	PosterPath        string
+	BackdropPath      string
+	ExtraBackdrops    []string // Absolute extrafanart paths in natural numeric order.
+	LandscapePath     string
+	RuntimeSeconds    int64
+	AdditionalParts   []string
+	AlternateVersions []AlternateVersion `json:"-"`
 	// CreatedAt 首次入库时间（重扫不变），UpdatedAt 最近一次索引更新时间。
 	// 对应 Emby 的 DateCreated / DateModified；存储为 RFC3339 字符串。
 	CreatedAt string `json:"created_at"`
@@ -101,6 +102,15 @@ type Movie struct {
 	//（待确认带 store.ScrapeConfirmPrefix 前缀）。不新增 status 枚举值。
 	LastScrapeAt    string `json:"last_scrape_at,omitempty"`
 	LastScrapeError string `json:"last_scrape_error,omitempty"`
+}
+
+// AlternateVersion is an additional same-directory STRM that belongs to this
+// movie. It is copied from the scan group snapshot into the primary row; it is
+// never a movie row of its own while it stays attached.
+type AlternateVersion struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Container string `json:"container"`
 }
 
 type UserData struct {
@@ -1012,8 +1022,10 @@ func (s *Store) DeleteLibrary(id int64) error {
 
 func movieScan(row *sql.Rows) (Movie, error) {
 	var m Movie
-	var genres, tags, studios, taglines, parts, extraBackdrops, autoMarks, mt string
-	err := row.Scan(&m.ID, &m.LibraryID, &m.SourcePath, &mt, &m.SourceProtocol, &m.SourceContainer, &m.Number, &m.Status, &m.NFOPath, &m.OutputDir, &m.Title, &m.OriginalTitle, &m.Plot, &m.Year, &m.Premiere, &m.Rating, &m.Director, &m.Series, &m.Maker, &m.Label, &m.Collection, &m.OfficialRating, &m.SortName, &taglines, &m.ProviderID, &genres, &tags, &studios, &m.PosterPath, &m.BackdropPath, &m.LandscapePath, &m.RuntimeSeconds, &parts, &extraBackdrops, &autoMarks, &m.CreatedAt, &m.UpdatedAt, &m.LastScrapeAt, &m.LastScrapeError)
+	var genres, tags, studios, taglines, parts, extraBackdrops, autoMarks, versions, mt string
+	if err := row.Scan(&m.ID, &m.LibraryID, &m.SourcePath, &mt, &m.SourceProtocol, &m.SourceContainer, &m.Number, &m.Status, &m.NFOPath, &m.OutputDir, &m.Title, &m.OriginalTitle, &m.Plot, &m.Year, &m.Premiere, &m.Rating, &m.Director, &m.Series, &m.Maker, &m.Label, &m.Collection, &m.OfficialRating, &m.SortName, &taglines, &m.ProviderID, &genres, &tags, &studios, &m.PosterPath, &m.BackdropPath, &m.LandscapePath, &m.RuntimeSeconds, &parts, &extraBackdrops, &autoMarks, &m.CreatedAt, &m.UpdatedAt, &m.LastScrapeAt, &m.LastScrapeError, &versions); err != nil {
+		return Movie{}, err
+	}
 	m.Genres = parseStrings(genres)
 	m.Tags = parseStrings(tags)
 	m.Studios = parseStrings(studios)
@@ -1021,12 +1033,17 @@ func movieScan(row *sql.Rows) (Movie, error) {
 	m.AdditionalParts = parseStrings(parts)
 	m.ExtraBackdrops = parseStrings(extraBackdrops)
 	m.AutoMarks = parseStrings(autoMarks)
-	return m, err
+	if versions != "" && versions != "[]" {
+		if err := json.Unmarshal([]byte(versions), &m.AlternateVersions); err != nil {
+			return Movie{}, fmt.Errorf("decode alternate_versions: %w", err)
+		}
+	}
+	return m, nil
 }
 
 // Default only nullable metadata at the read boundary; preserve stored values,
 // scan conversion errors, and the raw columns used by filtering and ordering.
-const movieCols = "id,library_id,source_path,COALESCE(file_mtime,''),COALESCE(source_protocol,''),COALESCE(source_container,''),COALESCE(number,''),status,COALESCE(nfo_path,''),COALESCE(output_dir,''),COALESCE(title,''),COALESCE(original_title,''),COALESCE(plot,''),COALESCE(year,0),COALESCE(premiered,''),COALESCE(rating,0),COALESCE(director,''),COALESCE(series,''),COALESCE(maker,''),COALESCE(label,''),COALESCE(collection,''),COALESCE(official_rating,''),COALESCE(sortname,''),COALESCE(taglines,''),COALESCE(provider_id,''),COALESCE(genres,''),COALESCE(tags,''),COALESCE(studios,''),COALESCE(poster_path,''),COALESCE(backdrop_path,''),COALESCE(landscape_path,''),COALESCE(runtime_seconds,0),COALESCE(additional_parts,'[]'),extra_backdrops,auto_marks,COALESCE(created_at,''),COALESCE(updated_at,''),COALESCE(last_scrape_at,''),COALESCE(last_scrape_error,'')"
+const movieCols = "id,library_id,source_path,COALESCE(file_mtime,''),COALESCE(source_protocol,''),COALESCE(source_container,''),COALESCE(number,''),status,COALESCE(nfo_path,''),COALESCE(output_dir,''),COALESCE(title,''),COALESCE(original_title,''),COALESCE(plot,''),COALESCE(year,0),COALESCE(premiered,''),COALESCE(rating,0),COALESCE(director,''),COALESCE(series,''),COALESCE(maker,''),COALESCE(label,''),COALESCE(collection,''),COALESCE(official_rating,''),COALESCE(sortname,''),COALESCE(taglines,''),COALESCE(provider_id,''),COALESCE(genres,''),COALESCE(tags,''),COALESCE(studios,''),COALESCE(poster_path,''),COALESCE(backdrop_path,''),COALESCE(landscape_path,''),COALESCE(runtime_seconds,0),COALESCE(additional_parts,'[]'),extra_backdrops,auto_marks,COALESCE(created_at,''),COALESCE(updated_at,''),COALESCE(last_scrape_at,''),COALESCE(last_scrape_error,''),COALESCE(alternate_versions,'[]')"
 
 func (s *Store) Movie(id int64) (Movie, error) {
 	row, err := s.db.Query("SELECT "+movieCols+" FROM movies WHERE id=?", id)
