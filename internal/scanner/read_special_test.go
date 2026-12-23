@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"emby-go/internal/regularfile"
+	"emby-go/internal/store"
 
 	"golang.org/x/sys/unix"
 )
@@ -371,7 +372,7 @@ func TestScanSpecialFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inputs, err := readGroupInputs(lib, source, []candidate{{path: source, info: info}}, true)
+		inputs, err := readGroupInputs(lib, source, []candidate{{path: source, info: info}}, true, store.VersionGroupContext{})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -85,7 +85,7 @@ func TestSameDirectoryAlternateVersionsGrouping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if full.IndexChanged == false || full.GroupsTotal != 9 || full.Conflicts != nil {
+	if full.IndexChanged == false || full.GroupsTotal != 7 || full.Conflicts != nil {
 		t.Fatalf("unexpected first scan: %+v", full)
 	}
 	mainID, err := s.MovieIDByPath(mainPath)
@@ -99,7 +99,7 @@ func TestSameDirectoryAlternateVersionsGrouping(t *testing.T) {
 	if main.Title != "Main Title" {
 		t.Fatalf("main title = %q", main.Title)
 	}
-	wantNames := []string{"C", "Extended", "U"}
+	wantNames := []string{"Extended", "中文字幕", "无码破解"}
 	if got := versionNames(main); !reflect.DeepEqual(got, wantNames) {
 		t.Fatalf("version names = %v, want %v", got, wantNames)
 	}
@@ -119,7 +119,7 @@ func TestSameDirectoryAlternateVersionsGrouping(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, path := range append(append([]string(nil), decoys...), noAnchor...) {
+	for _, path := range decoys {
 		id, err := s.MovieIDByPath(path)
 		if err != nil {
 			t.Fatalf("ordinary movie %s not indexed: %v", path, err)
@@ -132,19 +132,41 @@ func TestSameDirectoryAlternateVersionsGrouping(t *testing.T) {
 			t.Fatalf("ordinary movie %s gained versions: %+v", path, movie.AlternateVersions)
 		}
 	}
-	// Decoys and anchor-less files stay ordinary movies, never version members.
+	// Anchor-less C/U/label files form one version group of their own.
+	noAnchorID, err := s.MovieIDByPath(noAnchor[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	noAnchorMovie, err := s.Movie(noAnchorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noAnchorMovie.SourcePath != noAnchor[0] || !reflect.DeepEqual(versionNames(noAnchorMovie), []string{"Alt", "无码破解"}) {
+		t.Fatalf("anchorless group = %+v", noAnchorMovie)
+	}
+	if got := noAnchorMovie.VersionGroupKey; got != versionGroupKey(noAnchorDir) {
+		t.Fatalf("anchorless group key = %q", got)
+	}
+	for _, path := range noAnchor[1:] {
+		if id, err := s.MovieIDByPath(path); err == nil {
+			t.Fatalf("anchorless version %s got its own row %d", path, id)
+		} else if !store.NotFound(err) {
+			t.Fatal(err)
+		}
+	}
+	// Decoys stay ordinary movies and are never version members.
 	var rows int
 	if err := scanDB(t, root).QueryRow(`SELECT COUNT(*) FROM movies WHERE library_id = ?`, lib.ID).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
-	if rows != 1+len(decoys)+len(noAnchor) {
-		t.Fatalf("movie rows = %d, want %d", rows, 1+len(decoys)+len(noAnchor))
+	if rows != 1+len(decoys)+1 {
+		t.Fatalf("movie rows = %d, want %d", rows, 1+len(decoys)+1)
 	}
 	states, err := s.LoadScanGroups(lib.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, ok := states[mainPath]
+	state, ok := states[versionGroupKey(dir)]
 	if !ok {
 		t.Fatalf("no baseline for %s: %+v", mainPath, states)
 	}
@@ -199,7 +221,7 @@ func TestSameDirectoryAlternateVersionsGrouping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantNames = []string{"C", "Extended", "Theatrical", "U"}
+	wantNames = []string{"Extended", "Theatrical", "中文字幕", "无码破解"}
 	if got := versionNames(main); !reflect.DeepEqual(got, wantNames) {
 		t.Fatalf("version names = %v, want %v", got, wantNames)
 	}
@@ -219,7 +241,7 @@ func TestSameDirectoryAlternateVersionsGrouping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantNames = []string{"C", "Extended", "Theatrical"}
+	wantNames = []string{"Extended", "Theatrical", "中文字幕"}
 	if got := versionNames(main); !reflect.DeepEqual(got, wantNames) {
 		t.Fatalf("version names after delete = %v, want %v", got, wantNames)
 	}
@@ -250,13 +272,13 @@ func TestSameDirectoryAlternateVersionsGrouping(t *testing.T) {
 		t.Fatal(err)
 	}
 	foundDependency := false
-	for _, source := range states[mainPath].Sources {
+	for _, source := range states[versionGroupKey(dir)].Sources {
 		if source.Path == uPath {
 			foundDependency = source.Role == "version" && source.ExpectedMovieID == 0
 		}
 	}
 	if !foundDependency {
-		t.Fatalf("invalid alternate missing from dependency baseline: %+v", states[mainPath].Sources)
+		t.Fatalf("invalid alternate missing from dependency baseline: %+v", states[versionGroupKey(dir)].Sources)
 	}
 	if got := scanIncremental(t, s, lib); got.UnchangedGroups != full.GroupsTotal || got.IndexChanged {
 		t.Fatalf("invalid alternate baseline not stable: %+v", got)
@@ -337,7 +359,7 @@ func TestAlternateVersionsLeaveCDGroupingUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := versionNames(main); !reflect.DeepEqual(got, []string{"C"}) || len(main.AdditionalParts) != 0 {
+	if got := versionNames(main); !reflect.DeepEqual(got, []string{"中文字幕"}) || len(main.AdditionalParts) != 0 {
 		t.Fatalf("main movie = %+v", main)
 	}
 	cdID, err := s.MovieIDByPath(cd1Path)
@@ -369,7 +391,7 @@ func TestAlternateVersionsLeaveCDGroupingUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := versionNames(main); !reflect.DeepEqual(got, []string{"C", "Extended"}) {
+	if got := versionNames(main); !reflect.DeepEqual(got, []string{"Extended", "中文字幕"}) {
 		t.Fatalf("versions after update = %v", got)
 	}
 	gotCD, err := s.Movie(cdID)
@@ -405,13 +427,17 @@ func TestAlternateVersionOldRowsProtectUserDataAndManual(t *testing.T) {
 		nfoPath := filepath.Join(dir, filepath.Base(path[:len(path)-len(".strm")])+".nfo")
 		scanWrite(t, nfoPath, "<movie><title>"+titles[key]+"</title></movie>")
 	}
-	first, err := ScanWithOptions(context.Background(), s, lib, ScanOptions{Mode: ScanModeFull}, nil)
-	if err != nil || first.IndexChanged == false {
-		t.Fatalf("initial scan = %+v %v", first, err)
-	}
+	// Simulate rows indexed by the pre-version-group scanner: each file was
+	// an independent movie. The new scan must reconcile them without losing
+	// userdata or manual metadata.
 	ids := make(map[string]int64, len(files))
 	for key, path := range files {
-		id, err := s.MovieIDByPath(path)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nfoPath := filepath.Join(dir, filepath.Base(path[:len(path)-len(".strm")])+".nfo")
+		id, err := s.IndexMovie(store.Movie{LibraryID: lib.ID, SourcePath: path, Status: "success", NFOPath: nfoPath, Title: titles[key]}, info.Size(), info.ModTime(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -490,7 +516,7 @@ func TestAlternateVersionOldRowsProtectUserDataAndManual(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, ok := states[anchorPath]
+	state, ok := states[versionGroupKey(dir)]
 	if !ok {
 		t.Fatalf("missing merged baseline: %+v", states)
 	}
@@ -589,7 +615,7 @@ func TestSingleRescanRebuildsVersionGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := versionNames(main); !reflect.DeepEqual(got, []string{"C", "Director"}) {
+	if got := versionNames(main); !reflect.DeepEqual(got, []string{"Director", "中文字幕"}) {
 		t.Fatalf("versions = %v", got)
 	}
 	if got := versionByPath(t, main, cPath); got.Container != "mp4" {
@@ -668,7 +694,7 @@ func TestScrapeRefreshPreservesAlternateVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := states[mainPath]; ok {
+	if _, ok := states[versionGroupKey(dir)]; ok {
 		t.Fatalf("scrape refresh retained stale baseline: %+v", states)
 	}
 

@@ -22,3 +22,11 @@ func SidecarPath(source string, stacked bool) string {
 	}
 	return filepath.Join(filepath.Dir(source), base+".nfo")
 }
+
+// SharedVersionNFOPath returns the directory-wide NFO path of a same-directory
+// version group: <dir>/<folder>.nfo. It is independent of whichever version is
+// currently the default source.
+func SharedVersionNFOPath(source string) string {
+	dir := filepath.Dir(source)
+	return filepath.Join(dir, filepath.Base(dir)+".nfo")
+}

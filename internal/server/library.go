@@ -411,11 +411,13 @@ func (a *App) libraryCoverPath(l store.Library) string {
 }
 
 func (a *App) resolveLibraryCover(l store.Library, applied store.LibraryCover) (string, string) {
-	if path := uploadedLibraryCover(l.Path); path != "" {
-		return path, "upload"
-	}
-	if path := imageutil.FindPoster(l.Path); path != "" {
-		return path, "directory"
+	for _, root := range l.Roots() {
+		if path := uploadedLibraryCover(root); path != "" {
+			return path, "upload"
+		}
+		if path := imageutil.FindPoster(root); path != "" {
+			return path, "directory"
+		}
 	}
 	if path := appliedLibraryCoverFile(applied); path != "" {
 		return path, "collage"
@@ -1254,9 +1256,10 @@ func (a *App) embyItemActors(m store.Movie, d store.UserData, actors []store.Act
 		v["Genres"] = m.Genres
 		v["GenreItems"] = nameObjects("Genre", m.Genres)
 	}
-	if len(m.Tags) > 0 {
-		v["Tags"] = m.Tags
-		v["TagItems"] = nameObjects("Tag", m.Tags)
+	tags := mergedMovieTags(m)
+	if len(tags) > 0 {
+		v["Tags"] = tags
+		v["TagItems"] = nameObjects("Tag", tags)
 	}
 	if len(m.Studios) > 0 {
 		v["Studios"] = nameObjects("Studio", m.Studios)
@@ -2078,6 +2081,29 @@ func (a *App) emptyItems(c *gin.Context) {
 	respondItemJSON(c, gin.H{"Items": []gin.H{}, "TotalRecordCount": 0, "StartIndex": start})
 }
 
+var specialVersionTagOrder = []string{"中文字幕", "中文无码", "无码破解"}
+
+func mergedMovieTags(m store.Movie) []string {
+	if len(m.VersionTags) == 0 {
+		return m.Tags
+	}
+	tags := make([]string, 0, len(m.Tags)+len(m.VersionTags))
+	seen := make(map[string]bool, len(m.Tags)+len(m.VersionTags))
+	for _, name := range m.Tags {
+		if !seen[name] {
+			seen[name] = true
+			tags = append(tags, name)
+		}
+	}
+	for _, name := range m.VersionTags {
+		if !seen[name] {
+			seen[name] = true
+			tags = append(tags, name)
+		}
+	}
+	return tags
+}
+
 // entityId 把实体（Genre/Tag/Studio/Person）映射成 URL 安全的稳定字符串 Id。
 func entityId(kind, name string) string {
 	return strings.ToLower(kind) + ":" + base64.RawURLEncoding.EncodeToString([]byte(name))
@@ -2125,7 +2151,33 @@ func (a *App) entityBrowse(c *gin.Context, kind string, libraryID int64, collect
 		names = filtered
 	}
 	sort.Strings(names)
-	if desc {
+	if kind == "Tag" {
+		specials := make(map[string]bool, len(specialVersionTagOrder))
+		var normal []string
+		for _, name := range names {
+			matched := false
+			for _, special := range specialVersionTagOrder {
+				if name == special {
+					specials[name] = true
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				normal = append(normal, name)
+			}
+		}
+		if desc {
+			slices.Reverse(normal)
+		}
+		ordered := make([]string, 0, len(names))
+		for _, special := range specialVersionTagOrder {
+			if specials[special] {
+				ordered = append(ordered, special)
+			}
+		}
+		names = append(ordered, normal...)
+	} else if desc {
 		slices.Reverse(names)
 	}
 	if start > len(names) {

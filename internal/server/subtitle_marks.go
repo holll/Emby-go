@@ -87,6 +87,10 @@ func (a *App) readSubtitleMarks(c *gin.Context, id int64, overwrite bool) (subti
 		apiError(c, status, "影片索引暂不可用")
 		return snapshot, false
 	}
+	if movie.HasVersions() {
+		apiError(c, http.StatusConflict, "多版本影片的版本标签由版本清单统一维护，不能按单个成员整理")
+		return snapshot, false
+	}
 	lib, err := a.db.Library(movie.LibraryID)
 	if err != nil {
 		apiError(c, http.StatusServiceUnavailable, "媒体库暂不可用")
@@ -117,12 +121,13 @@ func (a *App) readSubtitleMarks(c *gin.Context, id int64, overwrite bool) (subti
 	// expire an otherwise identical local preview.
 	encoded, _ := json.Marshal(struct {
 		MovieID, LibraryID                  int64
-		Title, LibraryName, LibraryPath     string
+		Title, LibraryName                  string
+		LibraryPaths                        []string
 		SourcePath, Source, NFOPath, Digest string
 		Parts, Previous                     []string
 		Evidence                            scraper.SubtitleMarkEvidence
 		Overwrite                           bool
-	}{movie.ID, lib.ID, movie.Title, lib.Name, lib.Path, movie.SourcePath, source, path, plan.Digest,
+	}{movie.ID, lib.ID, movie.Title, lib.Name, lib.Roots(), movie.SourcePath, source, path, plan.Digest,
 		movie.AdditionalParts, movie.AutoMarks, evidence, overwrite})
 	sum := sha256.Sum256(encoded)
 	return subtitleMarksSnapshot{movie, lib, path, evidence, current, plan, hex.EncodeToString(sum[:])}, true

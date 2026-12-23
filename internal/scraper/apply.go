@@ -96,8 +96,16 @@ func (s *Scraper) Apply(ctx context.Context, movie store.Movie, info metatube.Mo
 	result.Title, result.Translated = title, translated
 
 	// 版本标记（-C / -U / -UC）取自文件名，文件名没有标记时再看同目录外挂字幕：
-	// 既写进 NFO 标签，也给主海报贴角标。
-	mark, hasMark := versionMarkFor(movie.SourcePath)
+	// 既写进 NFO 标签，也给主海报贴角标。多版本组共享一部影片的 NFO/海报，
+	// 不能把某个成员的文件名标记当成整部影片的标记写入或贴角标。
+	mark, hasMark := versionMark{}, false
+	var currentMarks []string
+	if !movie.HasVersions() {
+		mark, hasMark = versionMarkFor(movie.SourcePath)
+	} else {
+		// 组内已有归属的旧自动标记保留，但不再新增/移除任何单成员标记。
+		currentMarks = append([]string(nil), movie.AutoMarks...)
+	}
 
 	// 图片落盘（只补缺失时不覆盖已有文件）。
 	dir := strings.TrimSpace(movie.OutputDir)
@@ -173,7 +181,6 @@ func (s *Scraper) Apply(ctx context.Context, movie store.Movie, info metatube.Mo
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	var currentMarks []string
 	if hasMark {
 		currentMarks = []string{mark.Tag}
 	}
@@ -595,10 +602,30 @@ func splitReleaseDate(raw string) (string, int) {
 	return parsed.Format("2006-01-02"), parsed.Year()
 }
 
+// movieNFOWritePath is the canonical NFO target for scrapes. Version groups
+// always write their folder-level shared NFO so an old per-member NFO read as
+// metadata fallback is never modified in place.
+func movieNFOWritePath(movie store.Movie) string {
+	if movie.VersionGroupKey != "" {
+		return nfo.SharedVersionNFOPath(movie.SourcePath)
+	}
+	if path := strings.TrimSpace(movie.NFOPath); path != "" {
+		return path
+	}
+	return nfo.SidecarPath(movie.SourcePath, len(movie.AdditionalParts) > 0)
+}
+
 // existingMovieSidecar checks the scanner's grouped sidecar names without parsing them.
 // A malformed file or dangling link also belongs to the external writer, not discovery.
 func existingMovieSidecar(movie store.Movie) (bool, error) {
-	paths := []string{nfo.SidecarPath(movie.SourcePath, false)}
+	var paths []string
+	if movie.VersionGroupKey != "" {
+		// 多版本组只有一个共享目标；旧版成员 NFO 是只读元数据来源，不能因为
+		// 它存在就阻止创建标准共享 NFO。
+		paths = append(paths, nfo.SharedVersionNFOPath(movie.SourcePath))
+	} else {
+		paths = append(paths, nfo.SidecarPath(movie.SourcePath, false))
+	}
 	if path := strings.TrimSpace(movie.NFOPath); path != "" && path != paths[0] {
 		paths = append(paths, path)
 	}
@@ -623,10 +650,7 @@ func writeNFOCreateOnly(movie store.Movie, fields nfo.ScrapeFields, current []st
 	if exists, err := existingMovieSidecar(movie); exists || err != nil {
 		return "", nil, err
 	}
-	path := strings.TrimSpace(movie.NFOPath)
-	if path == "" {
-		path = nfo.SidecarPath(movie.SourcePath, len(movie.AdditionalParts) > 0)
-	}
+	path := movieNFOWritePath(movie)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", nil, err
 	}
@@ -640,10 +664,7 @@ func writeNFOCreateOnly(movie store.Movie, fields nfo.ScrapeFields, current []st
 // writeNFO 走标签级更新器写盘。NFO 位置以影片已登记的 NFOPath 为准；
 // 没有时按 scanner 的约定新建，多分段影片使用去掉 CD 后缀的共享 NFO。
 func writeNFO(movie store.Movie, fields nfo.ScrapeFields, current []string) (string, []string, error) {
-	path := strings.TrimSpace(movie.NFOPath)
-	if path == "" {
-		path = nfo.SidecarPath(movie.SourcePath, len(movie.AdditionalParts) > 0)
-	}
+	path := movieNFOWritePath(movie)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", nil, err
 	}

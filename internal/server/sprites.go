@@ -399,24 +399,25 @@ func (a *App) adminSpriteCancel(c *gin.Context) {
 }
 
 // All preview bytes require a live account and current library grant, unlike public posters.
-func (a *App) spriteTarget(c *gin.Context) (int64, bool) {
+func (a *App) spriteTarget(c *gin.Context) (store.Movie, bool) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
 		apiError(c, 404, "preview not found")
-		return 0, false
+		return store.Movie{}, false
 	}
 	m, err := a.db.Movie(id)
 	if err != nil || !m.IsVisible() || !a.canViewMovie(c, m) {
 		apiError(c, 404, "preview not found")
-		return 0, false
+		return store.Movie{}, false
 	}
-	return id, true
+	return m, true
 }
 func (a *App) webSpriteManifest(c *gin.Context) {
-	id, ok := a.spriteTarget(c)
+	movie, ok := a.spriteTarget(c)
 	if !ok {
 		return
 	}
+	id := movie.ID
 	m, err := artwork.GetSpriteManifest(c.Request.Context(), a.db, id, a.spriteRootDir())
 	if err != nil {
 		apiError(c, 404, "preview not found")
@@ -448,10 +449,11 @@ func (a *App) spriteReadSlot(c *gin.Context) (release func(), ok bool) {
 	}
 }
 func (a *App) webSpriteSheet(c *gin.Context) {
-	id, ok := a.spriteTarget(c)
+	movie, ok := a.spriteTarget(c)
 	if !ok {
 		return
 	}
+	id := movie.ID
 	page, err := strconv.Atoi(c.Param("page"))
 	q := c.Request.URL.Query()
 	if err != nil || page < 0 || page >= 6 || len(q["generation"]) != 1 {
@@ -492,7 +494,7 @@ func nativeSpriteParam(c *gin.Context, key string) (string, bool, bool) {
 }
 
 // There is one BIF rendition (320px). Width is a preference, not a new profile.
-func nativeSpriteQuery(c *gin.Context, id int64) bool {
+func (a *App) nativeSpriteQuery(c *gin.Context, m store.Movie) bool {
 	width, present, ok := nativeSpriteParam(c, "Width")
 	if !ok {
 		return false
@@ -508,17 +510,18 @@ func nativeSpriteQuery(c *gin.Context, id int64) bool {
 	if !ok {
 		return false
 	}
-	if source != "" && source != "mediasource_"+strconv.FormatInt(id, 10) {
+	if source != "" && source != mediaSourceIDFor(m, m.SourcePath) {
 		apiError(c, 404, "preview source not found")
 		return false
 	}
 	return true
 }
 func (a *App) spriteThumbnailSet(c *gin.Context) {
-	id, ok := a.spriteTarget(c)
-	if !ok || !nativeSpriteQuery(c, id) {
+	movie, ok := a.spriteTarget(c)
+	if !ok || !a.nativeSpriteQuery(c, movie) {
 		return
 	}
+	id := movie.ID
 	m, err := artwork.GetSpriteManifest(c.Request.Context(), a.db, id, a.spriteRootDir())
 	if err != nil {
 		apiError(c, 404, "preview not found")
@@ -532,10 +535,11 @@ func (a *App) spriteThumbnailSet(c *gin.Context) {
 }
 func (a *App) spriteThumbnail(c *gin.Context) {
 	noStore(c)
-	id, ok := a.spriteTarget(c)
-	if !ok || !nativeSpriteQuery(c, id) {
+	movie, ok := a.spriteTarget(c)
+	if !ok || !a.nativeSpriteQuery(c, movie) {
 		return
 	}
+	id := movie.ID
 	position, present, valid := nativeSpriteParam(c, "PositionTicks")
 	if !valid {
 		return
@@ -601,10 +605,11 @@ func (a *App) spriteThumbnail(c *gin.Context) {
 	c.Data(200, "image/jpeg", data)
 }
 func (a *App) spriteBIF(c *gin.Context) {
-	id, ok := a.spriteTarget(c)
-	if !ok || !nativeSpriteQuery(c, id) {
+	movie, ok := a.spriteTarget(c)
+	if !ok || !a.nativeSpriteQuery(c, movie) {
 		return
 	}
+	id := movie.ID
 	release, ok := a.spriteReadSlot(c)
 	if !ok {
 		return

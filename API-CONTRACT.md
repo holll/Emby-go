@@ -101,7 +101,7 @@
 
 - 影片列表（根、媒体库、合集成员）的 `Filters` 支持大小写不敏感的 `IsFavorite`、`IsUnplayed`、`IsPlayed`，多个条件取交集。已看要求当前用户 `userdata.played=1`；未看包含尚无该用户记录的影片。过滤在 SQL 计数与分页前执行，`TotalRecordCount` 为筛选后总数；同时指定已看和未看得到空列表。不将影片个人状态规则套用于文件夹收藏或跨用户查询。
 - 影片列表（含合集成员）支持逗号分隔的多键 `SortBy`，依次用于同值时的次级排序；单个 `SortOrder=Descending` 应用于所有请求键，最后恒以影片 `id ASC` 稳定分页。`SortName` 使用非空 `sortname`，为空回退 `title`；`DateCreated` 使用 `created_at`，不以自增 ID 近似时间。扁平 Movie 没有子内容新增时间，`DateLastContentAdded` 明确按 `created_at` 处理。`Year` / `ProductionYear`、`Date`、`CommunityRating` 保留对应年/首映日期/评分排序；未知键仅按标题排序，绝不插入原始 SQL。合集、Folder、流派/标签/制片商/演员实体列表仍只按名称排序，但支持 `SortOrder=Descending`，且先排序再分页；实体缓存区分排序方向。
-- `Items` 影片列表及 `Resume` 共用可选 `Fields`：`MediaSources`、`DateCreated`（同时含 `DateModified`）、`Path`、`Size`、顶层 `MediaStreams`、`PrimaryImageAspectRatio`（有海报时）。`Size` 来自 NFO 探测数据，无来源不伪造；`Size` / `MediaStreams` 可独立请求，无需同时请求 `MediaSources`。`MediaSources` 仍附带已知的 `Bitrate/Container/Size`；同目录多版本时 `Fields=MediaSources` 返回主源在前加各备用源，顶层 `MediaStreams`/`Size`/`Container`/`Bitrate` 仍取主源（§4.23）。不请求可选字段时不新增它们；影片详情既有的默认字段不受影响。列表缓存包含完整 Fields 身份，流地址凭据只在发送当前会话响应时附加，不进入共享 DTO 缓存。
+- `Items` 影片列表及 `Resume` 共用可选 `Fields`：`MediaSources`、`DateCreated`（同时含 `DateModified`）、`Path`、`Size`、顶层 `MediaStreams`、`PrimaryImageAspectRatio`（有海报时）。`Size` 来自 NFO 探测数据，无来源不伪造；`Size` / `MediaStreams` 可独立请求，无需同时请求 `MediaSources`。`MediaSources` 仍附带已知的 `Bitrate/Container/Size`；同目录多版本时 `Fields=MediaSources` 返回默认源在前加各备用源，顶层 `MediaStreams`/`Size`/`Container`/`Bitrate` 仍取默认源（§4.23）。不请求可选字段时不新增它们；影片详情既有的默认字段不受影响。列表缓存包含完整 Fields 身份，流地址凭据只在发送当前会话响应时附加，不进入共享 DTO 缓存。
 - 条目列表/详情（含 `Resume`、Views、Folder、合集及实体列表）支持 `EnableImageTypes` 与 `ImageTypeLimit` 的 JSON 图片元数据筛选。`EnableImageTypes` 为大小写不敏感的逗号列表，未给或空值保留全部类型；只保留所选类型的 `ImageTags`，不选 `Backdrop` 时背景图数组为空。`ImageTypeLimit` 缺省不限制，非负整数按每种类型限制数量（单值标签至多一张，背景图按原索引顺序截断），0 清空图片标签/背景数组；空值、负数、非法数字或溢出返回 400。背景首图标签与数组首项保持一致。筛选仅作用于解码后的响应副本，不污染共享缓存、不改变图片字节端点或重新编号图片。
 
 查询用户、父级与实体搜索（批次 108）：
@@ -271,6 +271,7 @@
 - 普通扫描、单片重扫、索引重建与普通影片 upsert 保留已有归属，不从字幕文件或 NFO 的同名文字推断归属；新建数据库重扫只能恢复 NFO 元数据，不能恢复此记录。整库文件复制可以保留记录，单独 NFO 副本不能。
 - 自动刮削在既有 NFO 路径锁内合并标签：覆盖模式仅撤销上次记录的生成标签，保留其它原标签，再合并当前上游标签及生成标签。当前生成文字若已是未归属旧标签或本次上游标签，不将其认领为程序标签；已记录的同名文字按归属记录处理，无法识别外部工具是否后来赋予相同文字人工含义。
 - 补缺失模式已有标签时、Tags 字段锁或全局锁生效时，标签保持不变，不扩张归属；只保留原归属与当前实际标签的交集。手工 NFO 编辑仍走原编辑契约，不自动认领或猜测生成标签。文件名显式 `-C/-U/-UC` 仍优先于同主名外挂中文字幕推断，不新增字幕内容探测。
+- 同目录版本组（至少存在一个 C/UC/U/label 版本成员）的共享 NFO/海报不再按单个成员生成自动版本标签或角标；已有 `AutoMarks` 与手工标签保留，派生标签由版本清单计算。仅剩无标锚点的组仍按普通单影片处理。
 - 独立影片刮削（批量任务或单条确认）之间同样独占既有 NFO 通道；已占用时单条确认返回 409，不排队、不自动重试。单条确认取得通道后重新读取影片归属快照，持有到 NFO、归属记录与索引刷新结束；保留探测等既有同 kind 引用计数，不把此变更扩展为所有任务的新并发政策。
 - NFO 提交成功后、索引刷新前记录新的归属；NFO 写入失败不更新归属。两者不是联合事务：若 NFO 已保存而归属记录失败，且未触发后述取消错误，单条确认仍为 `200/status="success"`，新增可选脱敏 `auto_marks_error`，与图片 `warnings`、索引 `refresh_error` 独立出现。提示必须说明已保存及需人工核对，不能用自动重试或“仅重扫即可恢复归属”掩盖不一致；正常成功省略该字段，不暴露 SQL 或本地路径。
 - 管理端对上述任一部分成功保留持久的已保存结果面板，仅“完成”关闭，不自动再次确认写入。归属失败单独展示并转义动态文案，不合并成图片失败或索引失败；关闭界面不撤销已经提交的 NFO/图片/数据库变更。
@@ -282,7 +283,7 @@
 - `POST /api/admin/items/:id/subtitle-marks/preview`：单一JSON对象，允许 `overwrite` 布尔值（省略为false）。`POST /api/admin/items/:id/subtitle-marks`：同模式及必填 `version`（预览返回的64位SHA-256 hex）。请求上限4096字节，拒绝null/类型错误/额外字段/多个对象；无参数绑定到其它旧入口。确认不接受客户端提交预览标签。
 - 预览200：`movie_id,title,library_name,main_file,version,overwrite,evidence:{code,tag,source,matches},before,after,previous_owned,owned,protected,changed,image_note`；数组为空时返回 `[]`，不返回null。`source` 为filename/subtitle/none，matches只给匹配字幕basename，显式C/U/UC优先。before/after为去除首尾空白的逻辑标签，previous_owned为当前实际归属，owned为拟提交归属；changed包括标签字节或归属变更。protected表示标签受字段锁/全局锁/补缺失已有标签保护；始终展示“未重下载海报，旧图角标可能未同步”。预览只读，不保存票据或改变索引/版本。
 - version绑定影片/库/主片/分段路径、播放地址、登记NFO原文摘要、实际归属、字幕证据及模式。确认复用关停登记和管理员代际准入，在既有独占subtitle_marks通道内重读影片/归属并重新预览，变化409要求重新预览且显式确认，不排队/自动重试。最终NFO原文摘要比较、锁判断、标签合并和写入在同一既有路径锁内；目录与文件不能成为跨文件系统事务，不承诺外部工具绝无观察后变化。
-- 认证/管理员策略沿用现有路由组；非法请求400，影片不存在404，比较冲突/通道占用409，主片/NFO/字幕目录不可判定或NFO写入失败422，关停/索引库不可用503。确认写入前取消503且不写；缺失/损坏NFO或目录不可读不是可撤销标签的依据。没有显式后缀时目录枚举错误失败，不修改旧附加刮削启发式的错误语义。
+- 认证/管理员策略沿用现有路由组；非法请求400，影片不存在404，含版本成员的版本组（派生标签由版本清单维护）409，比较冲突/通道占用409，主片/NFO/字幕目录不可判定或NFO写入失败422，关停/索引库不可用503。确认写入前取消503且不写；缺失/损坏NFO或目录不可读不是可撤销标签的依据。没有显式后缀时目录枚举错误失败，不修改旧附加刮削启发式的错误语义。
 - 已完成NFO提交（包括确认原文无需重写）后先尝试持久化实际归属，再检查取消，最后用既有非破坏性单片执行器刷新索引；不调用人工编辑后处理、不清理其它缺失片。200返回 `status:success|partial_success|unchanged,saved,indexed,ownership_saved,warnings`。saved表示当前NFO已确认保存，不保证本次一定改写；unchanged不改写NFO或更新数据库版本，已有标签索引不一致时仍刷新。indexed及无变化快捷判断仅核对本批标签（按同一首尾空白规范化语义），不是NFO全部元数据同步证明；仅外部标题等变化仍须显式重扫，不用此入口代替通用元数据同步。
 - 归属失败为200/partial_success、ownership_saved=false及独立脱敏auto_marks_error，须人工核对，不声称重扫恢复归属；索引失败为indexed=false及refresh_error，提示显式重扫。NFO已提交后取消仍200/partial_success，canceled=true与refresh_error表明后续索引未执行，保留已提交文件/归属，不回滚、不重复确认；不同于旧刮削取消502，此项不修改旧契约。返回文案不包含底层SQL/本地路径。
 - 界面覆盖模式改变必须重新预览；确认在途冻结重复入口。已保存结果独立展示归属/索引问题，仅完成关闭；409清除旧预览而非盲重试。确认网络错误不能解释为未写入，显示结果未知并清除旧预览，先人工核对；关闭界面不取消或回滚。所有动态文案转义。此为仓库实现契约，不等于真实媒体操作或M1正式发布授权。
@@ -449,7 +450,7 @@
 |---|---|
 | `GET /Users/:uid/Items/Root` | 固定根 `{Id:"0", Name:<serverName>, Type:"AggregateFolder", IsFolder:true}` |
 | `GET /Library/MediaFolders` | `db.Libraries()` → `QueryResult`；与 `/Users/:uid/Views` 同源但形状是 `QueryResult`，且不含「合集」虚拟视图 |
-| `GET /Tags`、`/Studios`、`/Persons` | `EntityNamesVisible` 聚合；`/Persons` 走 `movie_actors` 特例。响应 `{Id, Name, Type, IsFolder:false, ServerId}` |
+| `GET /Tags`、`/Studios`、`/Persons` | `EntityNamesVisible` 聚合；`/Persons` 走 `movie_actors` 特例；`/Tags` 将当前实际存在的 `中文字幕`、`中文无码`、`无码破解` 固定置前（§4.23）。响应 `{Id, Name, Type, IsFolder:false, ServerId}` |
 | `GET /Genres/:name` | 单个 `BaseItemDto`；名称大小写不敏感匹配，未命中 **404** |
 | `GET /Items/:id/Ancestors` | 影片 → 所属合集（若有）→ 所属媒体库；影片不存在或不可见 **404** |
 
@@ -496,15 +497,25 @@
 
 ### 4.23 同目录 STRM 多版本（2026-12-22）
 
-- **目录约定（仅同目录、仅以下形式）**：主锚点为 `<folder>/<folder>.strm`（无 `-CD` 后缀，文件名去扩展名后与目录名精确相同）；只有存在主锚点时，同目录下 `<folder>-C.strm`、`<folder>-U.strm`（C/U 白名单，大小写不敏感，版本名规范化为大写 `C`/`U`）及 Emby 标准分隔 `<folder> - <label>.strm`（` - ` 前后格式固定，`label` 去空白后非空，版本名即 `label`）才作为该主影片的备用版本。其它紧凑后缀（如 `-D`、`-C2`、空格变体等）、同名不同目录文件不会并入版本组，仍按普通 `.strm` 独立发现；无主锚点的目录不猜测版本组，全部按常规扫描。并列目录布局（如 `Movie/` 与 `Movie - 4K/`）不兼容、不查找、不迁移，也不能据此保留或迁移旧并列条目的用户状态。
+- **目录约定（仅同目录、白名单成员）**：版本组由同一目录内的 `<folder>.strm`（可选锚点）、`<folder>-C.strm`、`<folder>-UC.strm`、`<folder>-U.strm`（大小写不敏感）及 `<folder> - <label>.strm`（非空 label）组成；成员 basename 必须精确匹配目录名及白名单后缀。没有无后缀锚点时，C/UC/U/label 成员仍归为一部影片（仅一个成员也保持该组身份）；不会猜测同名不同目录或并列目录。其它文件（包括 `-CD<n>`、不在白名单的后缀和同目录其它影片）不并入。新组或默认成员路径缺失时，按无标锚点、C、UC、U、其它标签的固定顺序选择第一个有效 HTTP(S) 成员；已有默认成员文件存在且地址有效时保持不变，后来新增无标文件不会夺走默认；已有默认文件存在但地址无效时整组跳过并保留旧索引/基线（`incomplete`），不自动改默认。
 - **与 CD 分段互不混排**：带 `-CD<数字>` 的 `.strm` 永不进入版本组，原有 CD 分组/主分段/`AdditionalParts`/`RescanOne` 单独扫描语义不变，本版本不做版本与 multipart 混排；同一目录同时存在 CD 文件与版本文件时按各自规则独立分组。
-- **数据归属**：主影片唯一保留原数据库 ID、主 STRM、NFO/海报/背景图等元数据与图片，以及原有 CD `AdditionalParts`（版本组与 CD 分段是两个独立组，不能混排）；备用版本是依附数据（版本名/路径/容器，持久化在 `movies.alternate_versions` JSON 列，迁移 27），不生成 `movies` 行，也不写入 `AdditionalParts`。主 NFO 仍由现有刮削/编辑/扫描流程维护；备用版本不读取 NFO 生成元数据。
-- **扫描语义**：全量、增量与 `RescanOne`/`ReindexOne` 采用同口径版本组构建；批量刮削 `RefreshScrapeWrites` 只做定向索引更新，保留已存版本列并失效该路径的旧扫描基线，不重新分组或扫描同目录版本，之后由增量或全量扫描按当前文件重建版本组。版本组作为一个 scan group 原子提交（主路径 + 各备用路径均登记依赖与期望 ID）；任一成员的读取内容/指纹变化会触发组重建与基线刷新，索引版本仅在本次提交产生实际新增、更新或删除时推进——仅组指纹变化而电影行/版本列表未变时不一定推进索引版本。未变化组仍零写跳过（不提交、不报告冲突）。备用版本列表中的每个路径都作为依赖保留在基线里，因此删除/失效后再恢复能触发增量重建。备用文件仅在其 STRM 首行是合法 `http(s)://` 时公布为版本；无效协议的备用文件不公布，但仍作为依赖保留在基线中，避免增量漏恢复。主文件不是有效 HTTP 且同组存在至少一个有效 HTTP 备用版本时，整组跳过并保留旧索引/基线（若存在），扫描结果 `incomplete=true`、`skipped` 按组成员计数并记录 WARN，不提交空主版本，也不把有效备用版改造成独立电影行；不存在有效备用版本时按既有单文件/组规则处理（破坏性扫描不保留无效旧行，`ReindexOne` 等非破坏性重扫跳过）。
-- **旧同目录重复条目保护**：若此前同目录文件曾各自登记为独立电影（无主锚点时的旧索引），新增主锚点后合并时，若旧行在版本依赖路径上且存在实际 `userdata`、`playback_sessions` 播放历史或 `status=manual`（人工录入元数据），该旧行不自动删除：事务内保留原行及其用户数据，本次组重建提交的扫描结果 `conflicts` 报告该路径与原因（`用户数据或播放历史` / `人工录入元数据`），主影片版本列表不包含该路径；同组其余无使用痕迹的旧重复行按当前逻辑在已证实组事务内淘汰。保护范围仅冲突路径，不表示整个旧组原封不动；未冲突成员照常合并。冲突旧行仍保持独立影片可见/可播放；仅在组重建提交时报告冲突，未变化组按 unchanged 跳过不重复报告，人工处理前旧行一直保留。
-- **MediaSource 表示**：`GET /Items/:id`、`GET /Users/:uid/Items/:id`、`Fields=MediaSources` 的列表/`Resume`/`Latest`（以及 `PlaybackInfo` 默认响应）中，`MediaSources` 默认主源在前、备用版本随后（按版本名/路径稳定排序）。主源保持原有 ID `mediasource_<movieID>`、Path、名称及 NFO 流参数不变。每个备用版本有稳定的非序号 ID `mediasource_alt_<sha256(path) 前 8 字节 hex>`（不随顺序、扫描次数变化）；`ItemId` 恒为数字 canonical 影片 ID；`Name` 为版本名（`C`/`U`/label）；`Path` 为该版本实际 `.strm` 服务端路径；`Container` 来自该 STRM 的 URL 扩展名（不借用主源）；`DirectStreamUrl` 指向 `/Videos/{movieID}/stream?MediaSourceId=<versionID>&Static=true`（保留相对路径，响应时按当前请求凭据附加 `api_key`，不写入共享 DTO 缓存）。备用版本无自身探测缓存（per-STRM `mediainfo.json` sidecar）时 `MediaStreams` 仅通用视频轨、`RunTimeTicks=0`、不伪造 `Size`/`Bitrate`，不得借用主文件的音轨/时长/容器；顶层 `MediaStreams`/`Size`/`Container`/`Bitrate`/`RunTimeTicks` 仍取主源。
-- **播放选择**：`GET|HEAD /Videos/:id/stream[.ext]` 不传 `MediaSourceId` 或传 `mediasource_<id>` 播主源；传已索引备用版本 ID 播对应 STRM 并 302 到该版本真实地址；显式传入未知、跨影片、已删除或格式非法的 ID 一律 404 `NOT_FOUND` 且不设置 `Location`，不回退主源。虚拟 CD 分段 ID（`part-<movieID>-<part>`）保持既有行为，仅接受其自身 `mediasource_<partID>`。未授权媒体库仍 404，匿名仍 401。
+- **数据归属与身份**：版本组只保留一个 `movies` 影片行，`version_group_key` 是目录级稳定键；默认源切换、锚点删除或成员替换不改变影片 ID、收藏、播放进度、播放历史和人工元数据。仅剩无标锚点、没有其它版本成员的组仍保留组身份（后续加入成员继续沿用影片 ID），但派生标签为空、按普通单影片标记/刮削语义处理。备用版本持久化在 `alternate_versions`，C/UC/U 的影片级派生标签持久化在 `version_tags`，不写入共享 NFO 的手工标签或 AutoMarks。共享 NFO 固定为 `<folder>.nfo` 且是刮削/编辑写入目标；若共享 NFO 缺失且只有一个旧版本 NFO，只读其元数据且不把它作为写入目标；多个旧版本 NFO 冲突时报告 incomplete/conflict 并保留旧索引。
+- **扫描与标签语义**：全量、增量与 `RescanOne`/`ReindexOne` 采用同口径版本组构建；`RefreshScrapeWrites` 只做定向索引更新，不重新枚举成员。组成员作为依赖原子提交；无效协议成员不公布为可播放版本但仍留在基线。共享 NFO/成员读失败或冲突不会静默清空既有索引；含版本成员的组刮削写入共享 NFO，不按单个成员新写自动版本标签或角标，既有 `AutoMarks` 与手工标签保留。有效 HTTP(S) 的 `-C`、`-UC`、`-U` 成员分别贡献影片级 `中文字幕`、`中文无码`、`无码破解`（表示电影至少有一个对应后缀版本，不是默认播放源属性）；详情/列表 `Tags`/`TagItems`、`Tags`/`TagIds` 过滤、`IncludeItemTypes=Tag` 与 `GET /Tags` 均使用手工标签和派生标签的并集。`GET /Tags` 只展示当前可见影片实际存在的标签；`SearchTerm` 过滤后，将实际存在的三个特殊标签按 `中文字幕`、`中文无码`、`无码破解` 固定置前，再对普通标签排序（`Descending` 仅反转普通标签部分）并分页；手工同名标签按名称照常展示和去重，不按来源区分，不制造不存在的空标签，未授权用户不可见。
+- **旧同目录重复条目保护**：若此前同目录文件曾各自登记为独立电影，在形成/重建版本组时，若旧行位于候选成员路径且存在实际 `userdata`、`playback_sessions` 播放历史或 `status=manual`（人工录入元数据），该旧行不会被其它影片 ID 覆盖或删除：首次识别若命中的默认路径就是该旧行，则沿用其 ID 与用户数据作为组影片；其余受保护候选不并入版本列表，在本次提交 `conflicts` 报告（`用户数据或播放历史` / `人工录入元数据`）；已存在组的默认成员失效而按顺序重选时，若唯一候选会占用另一受保护旧行，则整组跳过并报告冲突，不偷换 ID。无使用痕迹的旧重复行在已证实组事务内淘汰。保护范围仅冲突路径，不表示整组旧数据不变；未冲突成员照常合并；冲突旧行仍保持独立影片可见/可播放；仅在组重建提交时报告冲突，未变化组按 unchanged 跳过不重复报告，人工处理前旧行一直保留。
+- **MediaSource 表示**：详情、列表 `Fields=MediaSources`、`Resume`、`Latest` 和 `PlaybackInfo` 返回默认源在前、备用版本随后。无标 `<folder>.strm` 保留 `mediasource_<movieID>`（仅绑定该路径）；所有 C/UC/U/label 源使用 `mediasource_alt_<sha256(path) 前 8 字节 hex>`，包括被提升为默认的源，ID 不随排序或默认切换改变。`Name` 为 `中文字幕`/`中文无码`/`无码破解` 或原 label；`ItemId` 是数字影片 ID；`DirectStreamUrl` 按当前请求附加凭据。版本无自身 `mediainfo.json` 时只返回通用视频轨和零时长，不借用其它版本技术参数；共享 NFO 探测信息只有在 ProbeURL/ProbeHash 与该源匹配时才可复用，无标锚点保留旧 NFO 技术兼容。
+- **播放选择**：`GET|HEAD /Videos/:id/stream[.ext]` 不传 `MediaSourceId` 播当前默认源；显式 `MediaSourceId` 必须精确匹配组内某个当前源（无标锚点为 `mediasource_<movieID>`，C/UC/U/label 为 `mediasource_alt_<hash>`）并 302 到该版本真实地址；未知、跨影片、已删除或格式非法的 ID 一律 404 `NOT_FOUND` 且不设置 `Location`，不回退默认源。删除默认源后未指定 `MediaSourceId` 跟随新默认源；被删除源的原 ID 与原地址 404。虚拟 CD 分段 ID（`part-<movieID>-<part>`）保持既有行为，仅接受其自身 `mediasource_<partID>`。未授权媒体库仍 404，匿名仍 401。
 - **PlaybackInfo**：`GET|POST /Items/:id/PlaybackInfo`（及 `/Users/:uid/Items/:id/PlaybackInfo`）支持 `MediaSourceId`：GET 可在 query 传入，POST 可在 query 或 JSON 字符串字段 `MediaSourceId` 中传入；同时给出且非空时两者必须一致，冲突返回 400，一致时按该 ID 选择。给出有效选择时仅返回选中源的 `MediaSources`（仍为数组）及 `PlaySessionId`/`ErrorCode` 三字段；不传或为空时返回完整列表（主源在前）。选择无效/跨影片/已删除返回 404，不回退主列表或主源。响应仍不按 `DeviceProfile` 转码协商，`DirectPlay/DirectStream=true`、`Transcoding=false` 不变。
-- **用户状态与预览**：用户状态（收藏、已看、播放进度、播放历史）本轮仍按影片共享，不做版本级进度，也不提供后台版本管理 UI/编辑接口。预览（`ThumbnailSet`、`index.bif`/sprite）仍只针对主版本；sprite 端点 `MediaSourceId` 仅接受既有主源 `mediasource_<movieID>`（或省略），不会把主预览当作备用版本预览或反之。
+- **用户状态与预览**：用户状态（收藏、已看、播放进度、播放历史）本轮仍按影片共享，不做版本级进度，也不提供后台版本管理 UI/编辑接口。预览（`ThumbnailSet`、`index.bif`/sprite）仍只针对当前默认源；sprite 端点 `MediaSourceId` 仅接受当前默认源的 ID（或省略），非默认源、已删除源或不存在的 ID 返回 404，不会把主预览当作备用版本预览或反之。
+
+### 4.24 媒体库多文件夹与路径编辑（2026-12-23）
+
+- **存储与兼容**：新增 `library_paths(library_id, path UNIQUE, position)` 持久化一个媒体库的完整根目录列表，迁移 29 从存量 `libraries.path` 回填首条。`libraries.path` 保留并始终等于首个根目录；库对象新增 `Paths` 数组（按优先级顺序），旧 `Path` 字段与语义不变。`GET /api/admin/libraries` 的每项同时返回 `Path`、`Paths`。
+- **创建**：`POST /api/admin/libraries` 请求体支持 `{Name, Paths:[...]}`，并兼容旧的 `{Name, Path}`（`Paths` 缺失时把 `Path` 当作唯一根目录；两者同给时以 `Paths` 为准）。成功返回含 `Id`、`Name`、`Path`、`Paths` 的库对象。
+- **更新**：`PUT /api/admin/libraries/:id` 请求体 `{Name, Paths:[...]}`，同样兼容单个 `Path`。一次事务内替换名称与完整根目录列表并返回库对象；不触发扫描。未知/禁用的库返回 404；非法输入返回 400；与其它库冲突返回 409。
+- **边界校验（只校验一次）**：名称去空白后必须非空；至少一个根目录；每个路径去空白、解析为绝对且干净的路径，必须存在且为目录；同一库内不允许重复、互为父子或经符号链接解析后相同的根目录。不同库之间不允许根目录相同、互为父子或经真实路径重叠；候选根目录（含其真实路径）也不能包含另一媒体库已索引的 `movies.source_path`，否则返回 409。失败不修改现有库。
+- **扫描语义**：一个媒体库的全部当前根目录在单次扫描中合并为同一份完整 inventory，统一提交组与清理，绝不逐根扫描后互相清理。添加新根不会删除旧根影片。保存更新不扫描：被移除旧根的影片保留在索引中，直到后续对当前根目录的**完整扫描**（含根切换后的扫描）才按既有 reconciliation 删除；任何当前根不存在/不可枚举/不是目录，或扫描期间根目录列表/身份发生变化，都按 incomplete 处理且不执行清理。扫描使用更新后的当前根目录列表，修改路径并完成扫描后新目录可入库。
+- **封面与派生文件**：上传封面仍落在首个根目录；自动封面解析按根目录顺序查找上传图与目录海报，任一当前根目录存在自定义封面时保留。影片海报/sprite/刮削刷新等按影片 `SourcePath` 所属的当前根目录选择输出位置，旧的“仅首根”归属不再适用；广告/预览等写回仍校验来源属于当前根目录。
+- **管理页面**：媒体库卡片展示全部根目录并提供管理员「编辑」弹窗，可修改名称、增删/排序多个文件夹；新增媒体库表单支持添加/移除多个文件夹。媒体库页保留单库扫描、封面、顺序与删除等既有操作。
 
 ## 5. 变更规则（v2）
 

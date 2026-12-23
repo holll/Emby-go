@@ -17,6 +17,7 @@ func TestStabilityPermissionsManagementRouteInventory(t *testing.T) {
 		"DELETE /api/admin/security/ip-blocklist":  "admission",
 		"POST /api/admin/security/unlock":          "reauth-admission",
 		"POST /api/admin/libraries":                "request-snapshot",
+		"PUT /api/admin/libraries/:id":             "request-snapshot",
 		"PUT /api/admin/libraries/:id/auto-scrape": "configuration-snapshot",
 		"PUT /api/admin/libraries/:id/sprites":     "admission",
 		"DELETE /api/admin/libraries/:id":          "request-snapshot",

@@ -31,7 +31,7 @@ const (
 
 // scanFingerprintVersion invalidates every baseline when the interpretation of
 // inputs changes: stacking rules, NFO precedence or snapshot fields.
-const scanFingerprintVersion int64 = 5
+const scanFingerprintVersion int64 = 6
 
 var (
 	// ErrScanIncomplete means the inventory could not be proven complete. No
@@ -109,19 +109,24 @@ type recordPlan struct {
 }
 
 type groupInputs struct {
-	key                string
-	library            store.Library
-	members            []memberInput
-	stacked            bool
-	versionGroup       bool
-	validAlternates    int
-	primary            int
-	parts              []int
-	nfos               map[string]nfoFileInput // key: "sidecar:"|shared:" path"
-	records            []recordPlan
-	images             []imageSnapshot
-	snapshot           groupSnapshot
-	probeSparseArtwork bool
+	key                   string
+	library               store.Library
+	members               []memberInput
+	stacked               bool
+	versionGroup          bool
+	versionDefaultInvalid bool
+	versionUnplayable     bool
+	versionBlocked        []store.ScanConflict
+	versionNFOKind        string
+	versionNFOPath        string
+	versionNFOConflict    bool
+	primary               int
+	parts                 []int
+	nfos                  map[string]nfoFileInput // key: "sidecar:"|shared:"|legacy:" path"
+	records               []recordPlan
+	images                []imageSnapshot
+	snapshot              groupSnapshot
+	probeSparseArtwork    bool
 }
 
 // ScanWithOptions enumerates the full disk inventory and, in incremental mode,
@@ -140,12 +145,17 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	rootInfo, err := os.Stat(lib.Path)
-	if err != nil {
-		return fail(err)
-	}
-	if !rootInfo.IsDir() {
-		return fail(fmt.Errorf("library root is not a directory: %s", lib.Path))
+	roots := lib.Roots()
+	rootInfos := make([]os.FileInfo, len(roots))
+	for i, root := range roots {
+		info, err := os.Stat(root)
+		if err != nil {
+			return fail(err)
+		}
+		if !info.IsDir() {
+			return fail(fmt.Errorf("library root is not a directory: %s", root))
+		}
+		rootInfos[i] = info
 	}
 	health := func() error {
 		if err := ctx.Err(); err != nil {
@@ -155,17 +165,22 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 		if err != nil {
 			return err
 		}
-		if current.Path != lib.Path {
+		if !store.SameLibraryRoots(current, lib) {
 			return store.ErrScanLibraryChanged
 		}
-		info, err := os.Stat(lib.Path)
-		if err != nil {
-			return err
+		for i, root := range roots {
+			info, err := os.Stat(root)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() || !os.SameFile(rootInfos[i], info) {
+				return fmt.Errorf("library root changed: %s", root)
+			}
+			if err := validateRootMarker(root, opts); err != nil {
+				return err
+			}
 		}
-		if !info.IsDir() || !os.SameFile(rootInfo, info) {
-			return fmt.Errorf("library root changed: %s", lib.Path)
-		}
-		return validateRootMarker(lib.Path, opts)
+		return nil
 	}
 	if err := health(); err != nil {
 		return fail(err)
@@ -210,7 +225,11 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 			return result, ctxErr
 		}
 		group := groups[key]
-		inputs, readErr := readGroupInputs(lib, key, group, artworkHints[filepath.Dir(group[0].path)] < sparseArtworkProbeLimit)
+		versionCtx, versionCtxErr := versionGroupContextForScan(s, lib, key, group)
+		if versionCtxErr != nil {
+			return fail(versionCtxErr)
+		}
+		inputs, readErr := readGroupInputs(lib, key, group, artworkHints[filepath.Dir(group[0].path)] < sparseArtworkProbeLimit, versionCtx)
 		if readErr != nil {
 			result.Incomplete = true
 			if errors.Is(readErr, ErrSourceTooLarge) || errors.Is(readErr, nfo.ErrTooLarge) || errors.Is(readErr, regularfile.ErrNotRegular) {
@@ -222,6 +241,17 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 				result.Failed++
 				complete = false
 			}
+			result.GroupsDone = index + 1
+			report(index+1, key)
+			continue
+		}
+		if reason, conflicts, blocked := versionGroupBlock(inputs); blocked {
+			if len(conflicts) > 0 {
+				result.Conflicts = append(result.Conflicts, conflicts...)
+			}
+			result.Skipped += len(group)
+			result.Incomplete = true
+			slog.Warn("扫描跳过多版本分组", "group", key, "reason", reason)
 			result.GroupsDone = index + 1
 			report(index+1, key)
 			continue
@@ -273,17 +303,6 @@ func ScanWithOptions(ctx context.Context, s *store.Store, lib store.Library, opt
 			result.Failed++
 			result.Incomplete = true
 			complete = false
-			result.GroupsDone = index + 1
-			report(index+1, key)
-			continue
-		}
-		if inputs.versionGroup && inputs.validAlternates > 0 && !hasValidRecord(built) {
-			// The main anchor is not playable but a valid version exists: keep
-			// the old group untouched and surface an incomplete scan instead of
-			// silently dropping the playable version.
-			result.Skipped += len(group)
-			result.Incomplete = true
-			slog.Warn("扫描跳过主版本无效的多版本分组", "group", key)
 			result.GroupsDone = index + 1
 			report(index+1, key)
 			continue
@@ -411,40 +430,42 @@ func (r *Result) Merge(other Result) {
 func enumerateGroupsContext(ctx context.Context, lib store.Library, artworkHints map[string]int) (map[string][]candidate, error) {
 	groups := make(map[string][]candidate)
 	byDir := make(map[string][]candidate)
-	err := filepath.Walk(lib.Path, func(path string, info os.FileInfo, walkErr error) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if walkErr != nil {
-			return walkErr
-		}
-		if path == lib.Path && !info.IsDir() {
-			return errors.New("媒体库路径不是目录: " + lib.Path)
-		}
-		ext := filepath.Ext(path)
-		isSTRM := strings.EqualFold(ext, ".strm")
-		if artworkHints != nil && path != lib.Path {
-			dir := filepath.Dir(path)
-			if !isSTRM && !strings.EqualFold(ext, ".nfo") {
-				artworkHints[dir] = sparseArtworkProbeLimit
-			} else if artworkHints[dir] < sparseArtworkProbeLimit {
-				artworkHints[dir]++
+	for _, root := range lib.Roots() {
+		err := filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-		}
-		if info.IsDir() || !isSTRM {
+			if walkErr != nil {
+				return walkErr
+			}
+			if path == root && !info.IsDir() {
+				return errors.New("媒体库路径不是目录: " + root)
+			}
+			ext := filepath.Ext(path)
+			isSTRM := strings.EqualFold(ext, ".strm")
+			if artworkHints != nil && path != root {
+				dir := filepath.Dir(path)
+				if !isSTRM && !strings.EqualFold(ext, ".nfo") {
+					artworkHints[dir] = sparseArtworkProbeLimit
+				} else if artworkHints[dir] < sparseArtworkProbeLimit {
+					artworkHints[dir]++
+				}
+			}
+			if info.IsDir() || !isSTRM {
+				return nil
+			}
+			item := scanCandidateForPath(path)
+			item.info = info
+			if item.part > 0 {
+				groups[item.groupKey] = append(groups[item.groupKey], item)
+				return nil
+			}
+			byDir[filepath.Dir(path)] = append(byDir[filepath.Dir(path)], item)
 			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		item := scanCandidateForPath(path)
-		item.info = info
-		if item.part > 0 {
-			groups[item.groupKey] = append(groups[item.groupKey], item)
-			return nil
-		}
-		byDir[filepath.Dir(path)] = append(byDir[filepath.Dir(path)], item)
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 	for _, items := range byDir {
 		sort.Slice(items, func(i, j int) bool { return items[i].path < items[j].path })
@@ -466,6 +487,19 @@ func hasValidRecord(records []recordPlan) bool {
 }
 
 func scanEvidenceMatches(state store.ScanGroupState, evidence map[string]store.ScanMovieEvidence) bool {
+	if strings.HasPrefix(state.GroupKey, versionGroupKeyPrefix) {
+		// Only the group's primary row carries the group identity; protected
+		// legacy rows on version paths remain independent movies.
+		for _, source := range state.Sources {
+			if source.ExpectedMovieID == 0 || source.Role != "primary" {
+				continue
+			}
+			item, ok := evidence[source.Path]
+			if !ok || item.VersionGroupKey != state.GroupKey {
+				return false
+			}
+		}
+	}
 	primaryParts := make([]string, 0)
 	for _, source := range state.Sources {
 		if source.Role == "part" {
@@ -531,7 +565,117 @@ func sameStringSet(a, b []string) bool {
 	return true
 }
 
-func readGroupInputs(lib store.Library, key string, group []candidate, probeSparseArtwork bool) (*groupInputs, error) {
+func versionAnchorPath(dir string) string {
+	dir = filepath.Clean(dir)
+	return filepath.Join(dir, filepath.Base(dir)+".strm")
+}
+
+func chooseVersionPrimary(members []memberInput, ctx store.VersionGroupContext) (int, bool, bool, []store.ScanConflict) {
+	if ctx.HasExisting && ctx.ExistingDefault != "" {
+		for i, member := range members {
+			if member.candidate.path == ctx.ExistingDefault {
+				if !ValidHTTP(member.content) {
+					return i, true, false, nil
+				}
+				return i, false, false, nil
+			}
+		}
+	}
+	best, bestRank := -1, 0
+	var blocked []store.ScanConflict
+	for i, member := range members {
+		if !ValidHTTP(member.content) {
+			continue
+		}
+		if ctx.HasExisting && ctx.ExistingDefault != "" && ctx.Protected[member.candidate.path] {
+			blocked = append(blocked, store.ScanConflict{Path: member.candidate.path, Reason: "旧索引受保护，保留原默认源"})
+			continue
+		}
+		rank := 4
+		if member.candidate.anchor {
+			rank = 0
+		} else {
+			switch member.candidate.versionMark {
+			case "C":
+				rank = 1
+			case "UC":
+				rank = 2
+			case "U":
+				rank = 3
+			}
+		}
+		if best < 0 || rank < bestRank {
+			best, bestRank = i, rank
+		}
+	}
+	if best >= 0 {
+		return best, false, false, blocked
+	}
+	return 0, false, true, blocked
+}
+
+func versionTagsForMembers(members []memberInput) []string {
+	seen := make(map[string]bool, 3)
+	for _, member := range members {
+		if member.candidate.versionMark != "" && ValidHTTP(member.content) {
+			seen[member.candidate.versionMark] = true
+		}
+	}
+	var tags []string
+	for _, mark := range []string{"C", "UC", "U"} {
+		if seen[mark] {
+			tags = append(tags, versionMarkLabel(mark))
+		}
+	}
+	return tags
+}
+
+func versionGroupContextForScan(s *store.Store, lib store.Library, key string, group []candidate) (store.VersionGroupContext, error) {
+	if !strings.HasPrefix(key, versionGroupKeyPrefix) {
+		return store.VersionGroupContext{}, nil
+	}
+	paths := make([]string, 0, len(group))
+	anchorPath := ""
+	for _, item := range group {
+		paths = append(paths, item.path)
+		if item.anchor {
+			anchorPath = item.path
+		}
+	}
+	if anchorPath == "" && len(group) > 0 {
+		anchorPath = versionAnchorPath(filepath.Dir(group[0].path))
+	}
+	return s.VersionGroupContext(lib.ID, key, paths, anchorPath)
+}
+
+// versionGroupBlock reports reasons a version group must stay untouched.
+func versionGroupBlock(inputs *groupInputs) (string, []store.ScanConflict, bool) {
+	if !inputs.versionGroup {
+		return "", nil, false
+	}
+	switch {
+	case inputs.versionDefaultInvalid:
+		return "现有默认多版本源不可播放，保留原分组", nil, true
+	case len(inputs.versionBlocked) > 0:
+		return "多版本默认源与受保护旧索引冲突", inputs.versionBlocked, true
+	case inputs.versionUnplayable:
+		return "多版本分组没有可播放源", nil, true
+	case inputs.versionNFOConflict:
+		conflicts := make([]store.ScanConflict, 0, len(inputs.nfos))
+		for key, file := range inputs.nfos {
+			if strings.HasPrefix(key, "legacy:") && file.present {
+				conflicts = append(conflicts, store.ScanConflict{Path: file.path, Reason: "共享 NFO 缺失，旧版版本 NFO 冲突"})
+			}
+		}
+		slices.SortFunc(conflicts, func(a, b store.ScanConflict) int {
+			return strings.Compare(a.Path, b.Path)
+		})
+		return "共享 NFO 缺失且存在多份旧版版本 NFO", conflicts, true
+	}
+	return "", nil, false
+}
+
+func readGroupInputs(lib store.Library, key string, group []candidate, probeSparseArtwork bool, versionCtx store.VersionGroupContext) (*groupInputs, error) {
 	sorted := append([]candidate(nil), group...)
 	sort.Slice(sorted, func(i, j int) bool {
 		if sorted[i].part != sorted[j].part {
@@ -547,24 +691,27 @@ func readGroupInputs(lib store.Library, key string, group []candidate, probeSpar
 		}
 		inputs.members = append(inputs.members, member)
 	}
-	versionGroup := false
-	for _, item := range sorted {
-		if item.versionName != "" {
-			versionGroup = true
-			break
+	versionGroup := strings.HasPrefix(key, versionGroupKeyPrefix)
+	if !versionGroup {
+		for _, item := range sorted {
+			if item.versionName != "" {
+				versionGroup = true
+				break
+			}
 		}
 	}
 	primary, parts, ok := stackedGroup(sorted)
 	switch {
 	case versionGroup:
 		inputs.versionGroup = true
-		for i, member := range inputs.members {
-			if member.candidate.anchor {
-				inputs.primary = i
-				break
-			}
+		primaryIndex, invalid, unplayable, blocked := chooseVersionPrimary(inputs.members, versionCtx)
+		inputs.versionDefaultInvalid = invalid
+		inputs.versionUnplayable = unplayable
+		inputs.versionBlocked = blocked
+		if !invalid && !unplayable {
+			inputs.primary = primaryIndex
+			inputs.records = []recordPlan{{member: inputs.members[inputs.primary].candidate}}
 		}
-		inputs.records = []recordPlan{{member: inputs.members[inputs.primary].candidate}}
 	case ok:
 		inputs.stacked = true
 		for i, member := range inputs.members {
@@ -589,21 +736,59 @@ func readGroupInputs(lib store.Library, key string, group []candidate, probeSpar
 			inputs.records = append(inputs.records, recordPlan{member: member.candidate})
 		}
 	}
-	for i := range inputs.records {
-		record := &inputs.records[i]
-		sidecar := nfo.SidecarPath(record.member.path, false)
-		shared := nfo.SidecarPath(record.member.path, true)
-		sidecarInput, err := readNFOFile(sidecar)
+	if inputs.versionGroup && len(inputs.records) > 0 {
+		shared := nfo.SharedVersionNFOPath(inputs.records[0].member.path)
+		sharedInput, err := readNFOFile(shared)
 		if err != nil {
 			return nil, err
 		}
-		inputs.nfos["sidecar:"+sidecar] = sidecarInput
-		if len(record.parts) > 0 {
-			sharedInput, err := readNFOFile(shared)
+		inputs.nfos["shared:"+shared] = sharedInput
+		var legacyPresent []nfoFileInput
+		for _, member := range inputs.members {
+			if member.candidate.anchor {
+				continue
+			}
+			legacy := nfo.SidecarPath(member.candidate.path, false)
+			if legacy == shared {
+				continue
+			}
+			legacyInput, err := readNFOFile(legacy)
 			if err != nil {
 				return nil, err
 			}
-			inputs.nfos["shared:"+shared] = sharedInput
+			inputs.nfos["legacy:"+legacy] = legacyInput
+			if legacyInput.present {
+				legacyPresent = append(legacyPresent, legacyInput)
+			}
+		}
+		switch {
+		case sharedInput.present:
+			inputs.versionNFOKind = "shared"
+			inputs.versionNFOPath = shared
+		case len(legacyPresent) == 1:
+			inputs.versionNFOKind = "legacy"
+			inputs.versionNFOPath = legacyPresent[0].path
+		case len(legacyPresent) > 1:
+			inputs.versionNFOConflict = true
+		}
+	}
+	for i := range inputs.records {
+		record := &inputs.records[i]
+		if !inputs.versionGroup {
+			sidecar := nfo.SidecarPath(record.member.path, false)
+			shared := nfo.SidecarPath(record.member.path, true)
+			sidecarInput, err := readNFOFile(sidecar)
+			if err != nil {
+				return nil, err
+			}
+			inputs.nfos["sidecar:"+sidecar] = sidecarInput
+			if len(record.parts) > 0 {
+				sharedInput, err := readNFOFile(shared)
+				if err != nil {
+					return nil, err
+				}
+				inputs.nfos["shared:"+shared] = sharedInput
+			}
 		}
 		record.movie = store.Movie{LibraryID: lib.ID, SourcePath: record.member.path, OutputDir: filepath.Dir(record.member.path), Status: "pending", AdditionalParts: partPaths(record.parts)}
 		images, err := snapshotImages(record.movie.OutputDir, record.movie.SourcePath, inputs.probeSparseArtwork)
@@ -744,7 +929,13 @@ func snapshotImages(dir, sourcePath string, probeSparseArtwork bool) ([]imageSna
 }
 
 func (inputs *groupInputs) fingerprint() (string, error) {
-	snapshot := groupSnapshot{Version: scanFingerprintVersion, LibraryRoot: filepath.Clean(inputs.library.Path), GroupKey: inputs.key}
+	libraryRoot := filepath.Clean(inputs.library.Path)
+	if len(inputs.members) > 0 {
+		if root, ok := inputs.library.RootForPath(inputs.members[0].candidate.path); ok {
+			libraryRoot = filepath.Clean(root)
+		}
+	}
+	snapshot := groupSnapshot{Version: scanFingerprintVersion, LibraryRoot: libraryRoot, GroupKey: inputs.key}
 	for _, member := range inputs.members {
 		role := "standalone"
 		switch {
@@ -754,10 +945,9 @@ func (inputs *groupInputs) fingerprint() (string, error) {
 				role = "primary"
 			}
 		case inputs.versionGroup:
-			switch {
-			case member.candidate.anchor:
+			if member.candidate.path == inputs.members[inputs.primary].candidate.path {
 				role = "primary"
-			case member.candidate.versionName != "":
+			} else {
 				role = "version"
 			}
 		}
@@ -964,11 +1154,13 @@ func buildRecords(lib store.Library, inputs *groupInputs, manualPaths map[string
 		}
 		record.validSource = ValidHTTP(member.content)
 		if inputs.versionGroup {
+			defaultPath := inputs.members[inputs.primary].candidate.path
+			record.movie.VersionGroupKey = inputs.key
+			record.movie.VersionTags = versionTagsForMembers(inputs.members)
 			for _, candidate := range inputs.members {
-				if candidate.candidate.versionName == "" || !ValidHTTP(candidate.content) {
+				if !ValidHTTP(candidate.content) || candidate.candidate.path == defaultPath {
 					continue
 				}
-				inputs.validAlternates++
 				if record.validSource {
 					record.movie.AlternateVersions = append(record.movie.AlternateVersions, store.AlternateVersion{
 						Name:      candidate.candidate.versionName,
@@ -987,7 +1179,17 @@ func buildRecords(lib store.Library, inputs *groupInputs, manualPaths map[string
 		if !record.validSource {
 			continue
 		}
-		selected := inputs.nfos["sidecar:"+nfo.SidecarPath(record.member.path, false)]
+		var selected nfoFileInput
+		if inputs.versionGroup {
+			switch inputs.versionNFOKind {
+			case "shared":
+				selected = inputs.nfos["shared:"+inputs.versionNFOPath]
+			case "legacy":
+				selected = inputs.nfos["legacy:"+inputs.versionNFOPath]
+			}
+		} else {
+			selected = inputs.nfos["sidecar:"+nfo.SidecarPath(record.member.path, false)]
+		}
 		if selected.present {
 			selected.meta, selected.parseErr = nfo.ReadBytes(selected.data)
 		}
@@ -996,7 +1198,7 @@ func buildRecords(lib store.Library, inputs *groupInputs, manualPaths map[string
 		if selected.present && selected.parseErr != nil {
 			unreadablePath, unreadableErr = selected.path, selected.parseErr
 		}
-		if selected.missingOrInvalid() && len(record.parts) > 0 {
+		if !inputs.versionGroup && selected.missingOrInvalid() && len(record.parts) > 0 {
 			selected = inputs.nfos["shared:"+nfo.SidecarPath(record.member.path, true)]
 			if selected.present {
 				selected.meta, selected.parseErr = nfo.ReadBytes(selected.data)
@@ -1005,6 +1207,16 @@ func buildRecords(lib store.Library, inputs *groupInputs, manualPaths map[string
 				unreadablePath, unreadableErr = "", nil
 			} else if selected.present {
 				unreadablePath, unreadableErr = selected.path, selected.parseErr
+			}
+		}
+		if inputs.versionGroup {
+			switch inputs.versionNFOKind {
+			case "shared":
+				record.movie.NFOPath = inputs.versionNFOPath
+				record.movie.VersionNFOPath = ""
+			case "legacy":
+				record.movie.NFOPath = ""
+				record.movie.VersionNFOPath = inputs.versionNFOPath
 			}
 		}
 		if unreadablePath != "" {
@@ -1124,10 +1336,9 @@ func buildGroupCommit(inputs *groupInputs, built []recordPlan) ([]store.ScanGrou
 				source.Role = "part"
 			}
 		case inputs.versionGroup:
-			switch {
-			case member.candidate.anchor:
+			if member.candidate.path == primaryPath {
 				source.Role = "primary"
-			case member.candidate.versionName != "":
+			} else {
 				source.Role = "version"
 			}
 		}
@@ -1184,7 +1395,11 @@ func applyGroupCommit(result *Result, built []recordPlan, manualPaths map[string
 
 func scanSingleGroup(ctx context.Context, s *store.Store, lib store.Library, key string, group []candidate, manualPaths map[string]bool, nonDestructive bool) (Result, error) {
 	var result Result
-	inputs, err := readGroupInputs(lib, key, group, false)
+	versionCtx, err := versionGroupContextForScan(s, lib, key, group)
+	if err != nil {
+		return result, err
+	}
+	inputs, err := readGroupInputs(lib, key, group, false, versionCtx)
 	if err != nil {
 		if errors.Is(err, ErrSourceTooLarge) || errors.Is(err, nfo.ErrTooLarge) || errors.Is(err, regularfile.ErrNotRegular) {
 			result.Skipped += len(group)
@@ -1193,6 +1408,15 @@ func scanSingleGroup(ctx context.Context, s *store.Store, lib store.Library, key
 			return result, nil
 		}
 		return result, err
+	}
+	if reason, conflicts, blocked := versionGroupBlock(inputs); blocked {
+		if len(conflicts) > 0 {
+			result.Conflicts = append(result.Conflicts, conflicts...)
+		}
+		result.Skipped += len(group)
+		result.Incomplete = true
+		slog.Warn("重扫跳过多版本分组", "group", key, "reason", reason)
+		return result, nil
 	}
 	built, err := buildRecords(lib, inputs, manualPaths)
 	if err != nil {
@@ -1203,12 +1427,6 @@ func scanSingleGroup(ctx context.Context, s *store.Store, lib store.Library, key
 		if record.validSource {
 			validRecords++
 		}
-	}
-	if validRecords == 0 && inputs.versionGroup && inputs.validAlternates > 0 {
-		result.Skipped += len(group)
-		result.Incomplete = true
-		slog.Warn("重扫跳过主版本无效的多版本分组", "group", key)
-		return result, nil
 	}
 	if validRecords == 0 && nonDestructive {
 		for _, record := range built {

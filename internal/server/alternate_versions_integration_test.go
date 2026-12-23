@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -117,7 +118,7 @@ func TestAlternateVersionsEmbyAPI(t *testing.T) {
 		byPath[src.Path] = src
 	}
 	c, u := byPath[cPath], byPath[uPath]
-	if c.ID == "" || u.ID == "" || c.ID == u.ID || c.ID == baseID || u.ID == baseID || c.Name != "C" || u.Name != "U" || c.Container != "mkv" || u.Container != "webm" || c.Runtime != 0 || u.Runtime != 0 || len(c.MediaStreams) != 1 || len(u.MediaStreams) != 1 {
+	if c.ID == "" || u.ID == "" || c.ID == u.ID || c.ID == baseID || u.ID == baseID || c.Name != "中文字幕" || u.Name != "无码破解" || c.Container != "mkv" || u.Container != "webm" || c.Runtime != 0 || u.Runtime != 0 || len(c.MediaStreams) != 1 || len(u.MediaStreams) != 1 {
 		t.Fatalf("alternate versions must have distinct identity and their own media info: C=%+v U=%+v", c, u)
 	}
 
@@ -245,5 +246,259 @@ func TestAlternateVersionsEmbyAPI(t *testing.T) {
 	foreign := "/emby/videos/" + strconv.FormatInt(otherID, 10) + "/stream.mp4?MediaSourceId=" + url.QueryEscape(u.ID)
 	if r := translationCall(a, token, http.MethodGet, foreign, ""); r.Code != http.StatusNotFound || r.Header().Get("Location") != "" {
 		t.Fatalf("source crossed item boundary: %d %s", r.Code, r.Body)
+	}
+	// The historical mediasource_<movieID> identifies the unmarked file, not
+	// whatever happens to be default after it is removed.
+	if err := os.Remove(mainPath); err != nil {
+		t.Fatal(err)
+	}
+	result, err := scanner.ScanWithOptions(t.Context(), a.db, library, scanner.ScanOptions{Mode: scanner.ScanModeIncremental}, nil)
+	if err != nil || result.Incomplete {
+		t.Fatalf("remove historical anchor: %+v %v", result, err)
+	}
+	if got := getPlayback(http.MethodGet, playbackPath, "", http.StatusOK); len(got) != 1 || got[0].ID != u.ID || got[0].Path != uPath || len(got[0].MediaStreams) != 1 {
+		t.Fatalf("anchor deletion changed surviving version identity or inherited anchor streams: %+v", got)
+	}
+	getPlayback(http.MethodGet, playbackPath+"?MediaSourceId="+url.QueryEscape(baseID), "", http.StatusNotFound)
+	if r := translationCall(a, "", http.MethodGet, sources[0].DirectStream, ""); r.Code != http.StatusNotFound || r.Header().Get("Location") != "" {
+		t.Fatalf("legacy anchor source ID was reassigned: %d %s", r.Code, r.Body)
+	}
+	if r := translationCall(a, "", http.MethodGet, u.DirectStream, ""); r.Code != http.StatusFound || r.Header().Get("Location") != changedURL {
+		t.Fatalf("surviving source after anchor removal: %d %s", r.Code, r.Body)
+	}
+}
+
+// A version group is an item, not a particular playable file. Derived labels
+// are scoped like ordinary tags and sorted before pagination, not after it.
+func TestAnchorlessVersionTagsAndDefaultRemovalEmbyAPI(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "ABC-456")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const nfo = `<movie><title>Anchorless</title><tag>Alpha</tag><tag>Zeta</tag><custom>keep</custom></movie>`
+	nfoPath := filepath.Join(dir, "ABC-456.nfo")
+	writeFile(t, nfoPath, nfo)
+	marks := map[string]string{
+		filepath.Join(dir, "ABC-456-C.strm"):  "中文字幕",
+		filepath.Join(dir, "ABC-456-UC.strm"): "中文无码",
+		filepath.Join(dir, "ABC-456-U.strm"):  "无码破解",
+	}
+	upstreams := make(map[string]string)
+	for path := range marks {
+		upstreams[path] = "https://fixture.invalid/" + filepath.Base(path) + ".mp4"
+		writeFile(t, path, upstreams[path]+"\n")
+	}
+	a, ts, token := newProbeTestApp(t, root)
+	rememberFixturePassword(t, a, 1, "password-1234")
+	library := onlyLibrary(t, a)
+	type entity struct{ ID, Name string }
+	type source struct {
+		ID, Path     string
+		DirectStream string `json:"DirectStreamUrl"`
+	}
+	type movieItem struct {
+		ID, Name     string
+		Tags         []string
+		TagItems     []entity
+		MediaSources []source
+		UserData     struct {
+			Favorite bool  `json:"IsFavorite"`
+			Position int64 `json:"PlaybackPositionTicks"`
+		}
+	}
+	type itemList struct {
+		Items []movieItem
+		Total int `json:"TotalRecordCount"`
+	}
+	get := func(path, credential string, dst any) {
+		t.Helper()
+		resp, raw := embyRaw(t, ts, http.MethodGet, path, credential, "")
+		if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, dst) != nil {
+			t.Fatalf("GET %s: %d %s", path, resp.StatusCode, raw)
+		}
+	}
+	listPath := "/emby/Users/1/Items?IncludeItemTypes=Movie&Fields=MediaSources,Tags"
+	var id string
+	getMovie := func() movieItem {
+		t.Helper()
+		var list itemList
+		get(listPath, token, &list)
+		if list.Total != 1 || len(list.Items) != 1 || list.Items[0].Name != "Anchorless" || (id != "" && list.Items[0].ID != id) {
+			t.Fatalf("one stable item expected: %+v (id=%s)", list, id)
+		}
+		return list.Items[0]
+	}
+	initial := getMovie()
+	id = initial.ID
+	if id == "" || len(initial.MediaSources) != 3 {
+		t.Fatalf("anchorless group must have three playable sources: %+v", initial)
+	}
+	checkItemTags := func(item movieItem, want ...string) {
+		t.Helper()
+		expected := slices.Clone(want)
+		tags := slices.Clone(item.Tags)
+		slices.Sort(expected)
+		slices.Sort(tags)
+		if !slices.Equal(tags, expected) || len(item.TagItems) != len(want) {
+			t.Fatalf("movie tags: got %v / %+v want %v", item.Tags, item.TagItems, want)
+		}
+		var names []string
+		for _, e := range item.TagItems {
+			if e.ID != entityId("Tag", e.Name) {
+				t.Fatalf("noncanonical tag entity: %+v", e)
+			}
+			names = append(names, e.Name)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, expected) {
+			t.Fatalf("tag entities: got %v want %v", names, expected)
+		}
+	}
+	checkTags := func(path, credential string, total int, want ...string) {
+		t.Helper()
+		var result struct {
+			Items []entity
+			Total int `json:"TotalRecordCount"`
+		}
+		get(path, credential, &result)
+		names := make([]string, 0, len(result.Items))
+		for _, e := range result.Items {
+			if e.ID != entityId("Tag", e.Name) {
+				t.Fatalf("noncanonical tag entity: %+v", e)
+			}
+			names = append(names, e.Name)
+		}
+		if result.Total != total || !slices.Equal(names, want) {
+			t.Fatalf("%s: got %v (total %d), want %v (total %d)", path, names, result.Total, want, total)
+		}
+	}
+	checkFilter := func(tag string, want int) {
+		t.Helper()
+		for _, q := range []string{"&Tags=" + url.QueryEscape(tag), "&TagIds=" + url.QueryEscape(entityId("Tag", tag))} {
+			var list itemList
+			get(listPath+q, token, &list)
+			if list.Total != want || len(list.Items) != want || (want == 1 && list.Items[0].ID != id) {
+				t.Fatalf("filter %s: %+v, want %d", q, list, want)
+			}
+		}
+	}
+	checkItemTags(initial, "Alpha", "Zeta", "中文字幕", "中文无码", "无码破解")
+	var detail movieItem
+	get("/Users/1/Items/"+id, token, &detail)
+	checkItemTags(detail, "Alpha", "Zeta", "中文字幕", "中文无码", "无码破解")
+	for _, prefix := range []string{"", "/emby"} {
+		checkTags(prefix+"/Tags", token, 5, "中文字幕", "中文无码", "无码破解", "Alpha", "Zeta")
+		checkTags(prefix+"/Tags?SortOrder=Descending", token, 5, "中文字幕", "中文无码", "无码破解", "Zeta", "Alpha")
+		checkTags(prefix+"/Tags?StartIndex=1&Limit=2", token, 5, "中文无码", "无码破解")
+		checkTags(prefix+"/Tags?SearchTerm="+url.QueryEscape("中文"), token, 2, "中文字幕", "中文无码")
+		checkTags(prefix+"/Items?IncludeItemTypes=Tag&Limit=1", token, 5, "中文字幕")
+	}
+	for _, mark := range marks {
+		checkFilter(mark, 1)
+	}
+	viewer := seedFixtureUser(t, a, "derived-tag-viewer", "password-1234", false)
+	if err := updateFixtureUser(t, a, viewer.ID, store.AdminUserUpdate{LibraryIDs: new([]int64(nil))}); err != nil {
+		t.Fatal(err)
+	}
+	const viewerToken = "derived-tag-viewer-session"
+	if err := saveFixtureSession(t, a, viewerToken, viewer.ID, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	checkTags("/emby/Tags", viewerToken, 0)
+	if r := translationCall(a, token, http.MethodPost, "/Users/1/FavoriteItems/"+id, ""); r.Code != http.StatusOK {
+		t.Fatalf("favorite: %d %s", r.Code, r.Body)
+	}
+	const position = 17 * 10000000
+	progress := mustJSON(t, map[string]any{"ItemId": id, "MediaSourceId": initial.MediaSources[0].ID, "PlaySessionId": "anchorless-progress", "PositionTicks": position})
+	if r := translationCall(a, token, http.MethodPost, "/emby/Sessions/Playing", progress); r.Code != http.StatusOK {
+		t.Fatalf("start playback: %d %s", r.Code, r.Body)
+	}
+	rescan := func() {
+		t.Helper()
+		result, err := scanner.ScanWithOptions(t.Context(), a.db, library, scanner.ScanOptions{Mode: scanner.ScanModeIncremental}, nil)
+		if err != nil || result.Incomplete {
+			t.Fatalf("incremental scan: %+v, %v", result, err)
+		}
+	}
+	// Remove the current default twice, leaving a single marked source. Every
+	// previously issued surviving MediaSourceId (including the promoted default)
+	// must still identify its original file, regardless of its current position.
+	current := initial
+	for len(current.MediaSources) > 1 {
+		removed := current.MediaSources[0]
+		if err := os.Remove(removed.Path); err != nil {
+			t.Fatal(err)
+		}
+		removedTag := marks[removed.Path]
+		if removedTag == "" {
+			t.Fatalf("unexpected selected path %q", removed.Path)
+		}
+		delete(marks, removed.Path)
+		rescan()
+		next := getMovie()
+		if len(next.MediaSources) != len(current.MediaSources)-1 || !next.UserData.Favorite || next.UserData.Position != position {
+			t.Fatalf("default removal lost group or user data: %+v", next)
+		}
+		want := []string{"Alpha", "Zeta"}
+		for _, mark := range marks {
+			want = append(want, mark)
+		}
+		checkItemTags(next, want...)
+		checkFilter(removedTag, 0)
+		for _, src := range next.MediaSources {
+			idx := slices.IndexFunc(initial.MediaSources, func(old source) bool { return old.Path == src.Path })
+			if idx < 0 || src.ID != initial.MediaSources[idx].ID {
+				t.Fatalf("source ID changed on promotion: %+v (initial %+v)", src, initial.MediaSources)
+			}
+			r := translationCall(a, "", http.MethodGet, initial.MediaSources[idx].DirectStream, "")
+			if r.Code != http.StatusFound || r.Header().Get("Location") != upstreams[src.Path] {
+				t.Fatalf("old source URL no longer selects survivor: %d %q", r.Code, r.Header().Get("Location"))
+			}
+		}
+		if r := translationCall(a, "", http.MethodGet, removed.DirectStream, ""); r.Code != http.StatusNotFound || r.Header().Get("Location") != "" {
+			t.Fatalf("removed default ID was reassigned: %d %s", r.Code, r.Body)
+		}
+		if r := translationCall(a, token, http.MethodGet, "/emby/Videos/"+id+"/stream", ""); r.Code != http.StatusFound || r.Header().Get("Location") != upstreams[next.MediaSources[0].Path] {
+			t.Fatalf("unspecified source did not use new default: %d %s", r.Code, r.Body)
+		}
+		current = next
+	}
+	for _, remaining := range marks {
+		checkTags("/emby/Tags", token, 3, remaining, "Alpha", "Zeta")
+	}
+	// An unmarked version added later must not displace a still-playable default.
+	anchor := filepath.Join(dir, "ABC-456.strm")
+	writeFile(t, anchor, "https://fixture.invalid/anchor.mp4\n")
+	rescan()
+	withAnchor := getMovie()
+	if len(withAnchor.MediaSources) != 2 || withAnchor.MediaSources[0].ID != current.MediaSources[0].ID || withAnchor.MediaSources[1].Path != anchor {
+		t.Fatalf("adding an unmarked source displaced the existing default: %+v", withAnchor)
+	}
+	for _, remaining := range marks {
+		checkItemTags(withAnchor, "Alpha", "Zeta", remaining)
+	}
+	// A recognized group must not forget its identity when an unmarked file
+	// is its only member, even if that file is later replaced in one scan.
+	if err := os.Remove(current.MediaSources[0].Path); err != nil {
+		t.Fatal(err)
+	}
+	rescan()
+	onlyAnchor := getMovie()
+	if len(onlyAnchor.MediaSources) != 1 || onlyAnchor.MediaSources[0].Path != anchor {
+		t.Fatalf("expected unmarked source alone: %+v", onlyAnchor)
+	}
+	checkItemTags(onlyAnchor, "Alpha", "Zeta")
+	if err := os.Remove(anchor); err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(dir, "ABC-456 - 4K.strm")
+	writeFile(t, replacement, "https://fixture.invalid/4k.mp4\n")
+	rescan()
+	if item := getMovie(); len(item.MediaSources) != 1 || item.MediaSources[0].Path != replacement || !item.UserData.Favorite || item.UserData.Position != position {
+		t.Fatalf("replacing all files lost group identity or user data: %+v", item)
+	}
+	if raw, err := os.ReadFile(nfoPath); err != nil || string(raw) != nfo {
+		t.Fatalf("scan changed shared NFO: %q (%v)", raw, err)
 	}
 }

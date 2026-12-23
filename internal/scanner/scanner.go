@@ -93,6 +93,7 @@ type candidate struct {
 	groupKey    string
 	anchor      bool
 	versionName string
+	versionMark string
 }
 
 // scanOptions 一次扫描的上下文。
@@ -161,20 +162,7 @@ func rescanOne(s *store.Store, lib store.Library, strmPath string, nonDestructiv
 	// the same group commit as library scans. Everything else keeps the
 	// original single-file entry: non-stacked CD members are independent rows,
 	// so oversize/non-HTTP handling must stay per-member.
-	versionGroup := false
-	for _, member := range group {
-		if member.versionName != "" {
-			versionGroup = true
-			break
-		}
-	}
-	if !versionGroup {
-		hasVersions, err := movieHasVersions(s, strmPath)
-		if err != nil {
-			return result, err
-		}
-		versionGroup = hasVersions
-	}
+	versionGroup := strings.HasPrefix(group[0].groupKey, versionGroupKeyPrefix)
 	if versionGroup {
 		return scanSingleGroup(context.Background(), s, lib, group[0].groupKey, group, manualPaths, nonDestructive)
 	}
@@ -190,21 +178,6 @@ func rescanOne(s *store.Store, lib store.Library, strmPath string, nonDestructiv
 		return result, err
 	}
 	return finishIndexScan(result)
-}
-
-func movieHasVersions(s *store.Store, strmPath string) (bool, error) {
-	id, err := s.MovieIDByPath(strmPath)
-	if store.NotFound(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	movie, err := s.Movie(id)
-	if err != nil {
-		return false, err
-	}
-	return len(movie.AlternateVersions) > 0, nil
 }
 
 func scanCandidateForPath(path string) candidate {
@@ -227,52 +200,91 @@ func finishIndexScan(result Result) (Result, error) {
 	return result, nil
 }
 
-// alternateVersionName maps a sibling STRM stem to a whitelisted same-directory
-// alternate label. Only exact <folder>-C / <folder>-U and Emby's
+const versionGroupKeyPrefix = "versions:"
+
+func versionGroupKey(dir string) string {
+	return versionGroupKeyPrefix + filepath.Clean(dir)
+}
+
+func versionMarkLabel(mark string) string {
+	switch mark {
+	case "C":
+		return "中文字幕"
+	case "UC":
+		return "中文无码"
+	case "U":
+		return "无码破解"
+	}
+	return ""
+}
+
+// alternateVersionName maps a sibling STRM stem to a recognized same-directory
+// version label. Only exact <folder>-C / <folder>-UC / <folder>-U and Emby's
 // "<folder> - <label>" form join the version group.
-func alternateVersionName(stem, folder string) (string, bool) {
-	for _, suffix := range []string{"-C", "-U"} {
+func alternateVersionName(stem, folder string) (name, mark string, ok bool) {
+	for _, suffix := range []string{"-C", "-UC", "-U"} {
 		if strings.EqualFold(stem, folder+suffix) {
-			return strings.ToUpper(suffix[1:]), true
+			mark = strings.ToUpper(suffix[1:])
+			return versionMarkLabel(mark), mark, true
 		}
 	}
 	if strings.HasPrefix(stem, folder+" - ") {
 		label := strings.TrimSpace(stem[len(folder)+3:])
-		if label != "" {
-			return label, true
+		if label == "" {
+			return "", "", false
 		}
+		switch {
+		case strings.EqualFold(label, "C"):
+			return versionMarkLabel("C"), "C", true
+		case strings.EqualFold(label, "UC"):
+			return versionMarkLabel("UC"), "UC", true
+		case strings.EqualFold(label, "U"):
+			return versionMarkLabel("U"), "U", true
+		}
+		return label, "", true
 	}
-	return "", false
+	return "", "", false
 }
 
-// assignVersionGroups marks the folder's exact-name main anchor and its
-// eligible alternate siblings. Candidate order must be deterministic.
+// VersionDisplayName returns the Emby-facing display name for a recognized
+// same-directory version source (C/UC/U map to Chinese capability labels and
+// other labels keep their raw text). The unmarked folder anchor returns false.
+func VersionDisplayName(sourcePath string) (string, bool) {
+	stem := strings.TrimSuffix(filepath.Base(sourcePath), filepath.Ext(sourcePath))
+	name, _, ok := alternateVersionName(stem, filepath.Base(filepath.Dir(sourcePath)))
+	return name, ok
+}
+
+// assignVersionGroups marks the folder's version family: the exact-name main
+// anchor (optional) and recognized alternate siblings. A group is recognized
+// even without an anchor so C/U/UC-only folders stay one movie; unrecognized
+// neighbors in a directory of ordinary movies remain standalone.
 func assignVersionGroups(items []candidate) {
 	if len(items) == 0 {
 		return
 	}
 	folder := filepath.Base(filepath.Dir(items[0].path))
-	anchor := -1
+	key := versionGroupKey(filepath.Dir(items[0].path))
+	family := false
 	for i := range items {
-		if items[i].part == 0 && items[i].base == folder {
-			anchor = i
-			break
-		}
-	}
-	if anchor < 0 {
-		return
-	}
-	anchorPath := items[anchor].path
-	items[anchor].groupKey = anchorPath
-	items[anchor].anchor = true
-	for i := range items {
-		if i == anchor {
+		if items[i].part != 0 {
 			continue
 		}
-		if name, ok := alternateVersionName(items[i].base, folder); ok {
-			items[i].groupKey = anchorPath
-			items[i].versionName = name
+		if items[i].base == folder {
+			items[i].groupKey = key
+			items[i].anchor = true
+			family = true
+			continue
 		}
+		if name, mark, ok := alternateVersionName(items[i].base, folder); ok {
+			items[i].groupKey = key
+			items[i].versionName = name
+			items[i].versionMark = mark
+			family = true
+		}
+	}
+	if !family {
+		return
 	}
 }
 

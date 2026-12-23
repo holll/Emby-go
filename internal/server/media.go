@@ -742,7 +742,47 @@ func (a *App) resolvePlaybackTarget(rawID string) (store.Movie, string, string, 
 
 func (a *App) mediaSource(m store.Movie, c *gin.Context) gin.H {
 	id := strconv.FormatInt(m.ID, 10)
-	return a.mediaSourceFor(m, id, "mediasource_"+id, m.SourcePath, "", m.SourceContainer, c)
+	return a.mediaSourceFor(m, id, mediaSourceIDFor(m, m.SourcePath), m.SourcePath, mediaSourceDisplayName(m, m.SourcePath), m.SourceContainer, c)
+}
+
+// versionAnchorPath is the unmarked "<folder>.strm" sibling of a version group.
+// It is the only source that keeps the historical main media source ID.
+func versionAnchorPath(m store.Movie) string {
+	if m.VersionGroupKey == "" {
+		return ""
+	}
+	dir := filepath.Dir(m.SourcePath)
+	return filepath.Join(dir, filepath.Base(dir)+".strm")
+}
+
+// mediaSourceIDFor binds a media source ID to a source identity rather than to
+// its position in the array or to the current default member. The unmarked
+// anchor (and every source of a non-group movie) uses the historical main ID;
+// recognized C/UC/U and "<folder> - <label>" members always use their path hash,
+// even when promoted to default.
+func mediaSourceIDFor(m store.Movie, sourcePath string) string {
+	mainID := "mediasource_" + strconv.FormatInt(m.ID, 10)
+	if m.VersionGroupKey == "" || sourcePath == m.SourcePath {
+		if m.VersionGroupKey != "" && sourcePath != versionAnchorPath(m) {
+			return alternateMediaSourceID(sourcePath)
+		}
+		return mainID
+	}
+	if sourcePath == versionAnchorPath(m) {
+		return mainID
+	}
+	return alternateMediaSourceID(sourcePath)
+}
+
+func mediaSourceDisplayName(m store.Movie, sourcePath string) string {
+	if m.VersionGroupKey == "" {
+		return ""
+	}
+	name, ok := scanner.VersionDisplayName(sourcePath)
+	if !ok {
+		return ""
+	}
+	return name
 }
 
 // mediaSources keeps the primary source first and appends stored alternate
@@ -754,7 +794,7 @@ func (a *App) mediaSources(m store.Movie, c *gin.Context) []gin.H {
 	sources := make([]gin.H, 0, 1+len(m.AlternateVersions))
 	sources = append(sources, a.mediaSource(m, c))
 	for _, version := range m.AlternateVersions {
-		sources = append(sources, a.mediaSourceFor(m, id, alternateMediaSourceID(version.Path), version.Path, version.Name, version.Container, c))
+		sources = append(sources, a.mediaSourceFor(m, id, mediaSourceIDFor(m, version.Path), version.Path, version.Name, version.Container, c))
 	}
 	return sources
 }
@@ -765,12 +805,14 @@ func alternateMediaSourceID(path string) string {
 }
 
 func resolveMovieMediaSource(m store.Movie, requested string) (sourcePath, mediaSourceID, displayName, container string, ok bool) {
-	mainID := "mediasource_" + strconv.FormatInt(m.ID, 10)
-	if requested == "" || requested == mainID {
-		return m.SourcePath, mainID, "", m.SourceContainer, true
+	if requested == "" {
+		return m.SourcePath, mediaSourceIDFor(m, m.SourcePath), mediaSourceDisplayName(m, m.SourcePath), m.SourceContainer, true
+	}
+	if mediaSourceIDFor(m, m.SourcePath) == requested {
+		return m.SourcePath, requested, mediaSourceDisplayName(m, m.SourcePath), m.SourceContainer, true
 	}
 	for _, version := range m.AlternateVersions {
-		if alternateMediaSourceID(version.Path) == requested {
+		if mediaSourceIDFor(m, version.Path) == requested {
 			return version.Path, requested, version.Name, version.Container, true
 		}
 	}
@@ -804,7 +846,7 @@ func (a *App) mediaSourceFor(m store.Movie, sourceID, mediaSourceID, sourcePath,
 	entry := a.sourceMediaInfo(m, sourcePath)
 	streams, size := entry.streams, entry.size
 	runtime := m.RuntimeSeconds
-	if entry.stale || sourcePath != m.SourcePath {
+	if entry.stale || sourcePath != m.SourcePath || (m.VersionGroupKey != "" && sourcePath != versionAnchorPath(m)) {
 		runtime = entry.runtime
 	}
 	// Path 给的是 .strm 在服务器文件系统里的路径，与真实 Emby 一致
@@ -1058,6 +1100,12 @@ func streamsBitrate(streams []gin.H) int64 {
 // 一个 NFO 只能描述主文件，分段的技术参数只可能存在于各自的探测缓存里。
 // 分段没有自己的有效缓存时只返回通用轨，不借用主文件技术参数。
 func (a *App) sourceMediaInfo(m store.Movie, strmPath string) nfoCacheEntry {
+	if m.VersionGroupKey != "" {
+		if strmPath == "" || strmPath == versionAnchorPath(m) {
+			return a.nfoEntryForSource(m, strmPath)
+		}
+		return a.versionSourceMediaInfo(m, strmPath)
+	}
 	if strmPath == "" || strmPath == m.SourcePath {
 		return a.nfoEntry(m)
 	}
@@ -1071,6 +1119,46 @@ func (a *App) sourceMediaInfo(m store.Movie, strmPath string) nfoCacheEntry {
 		}
 	}
 	return nfoCacheEntry{streams: genericVideoStream(), stale: true, sourceChanged: changed}
+}
+
+// versionSourceMediaInfo resolves technical metadata for a recognized
+// C/UC/U or "<folder> - <label>" member. A shared NFO describes the unmarked
+// anchor unless its probe binding matches this member, so such members prefer
+// their own mediainfo.json, then a probe-matched NFO, and otherwise expose a
+// generic stream instead of borrowing another version's technical data.
+func (a *App) versionSourceMediaInfo(m store.Movie, strmPath string) nfoCacheEntry {
+	file, ok, changed := readMediaInfoFile(strmPath)
+	if ok {
+		if info, err := infoFromMediaInfo(file); err == nil {
+			streams := buildStreams(streamDetailsFromProbe(info))
+			if len(streams) > 0 {
+				return nfoCacheEntry{streams: streams, size: info.SizeBytes, runtime: info.DurationSeconds, probed: true}
+			}
+		}
+	}
+	if entry, matched := a.probeMatchedNFO(m, strmPath); matched {
+		return entry
+	}
+	return nfoCacheEntry{streams: genericVideoStream(), stale: true, sourceChanged: changed}
+}
+
+func (a *App) probeMatchedNFO(m store.Movie, strmPath string) (nfoCacheEntry, bool) {
+	path := m.NFOPath
+	if path == "" {
+		path = m.VersionNFOPath
+	}
+	if path == "" {
+		return nfoCacheEntry{}, false
+	}
+	entry := a.cachedNFOEntry(path)
+	if !entry.hasProbeSource() {
+		return nfoCacheEntry{}, false
+	}
+	url, hash, err := scanner.ReadSourceWithHash(strmPath)
+	if err != nil || !entry.source.MatchesSource(url, hash) {
+		return nfoCacheEntry{}, false
+	}
+	return entry, true
 }
 
 // genericVideoStream 未探测（或 NFO 没有可用流信息）时的回退轨。
@@ -1091,9 +1179,24 @@ const nfoCacheMaxEntries = 20000
 // 用 mtime 做键之后，文件没变就一直命中，外部改了 NFO（mtime 变）立刻重读。
 // tag 本身有 5 分钟进程内缓存，命中路径不会每次都 stat 媒体盘。
 func (a *App) nfoEntry(m store.Movie) nfoCacheEntry {
-	entry := a.cachedNFOEntry(m.NFOPath)
+	return a.nfoEntryForSource(m, m.SourcePath)
+}
+
+// nfoEntryForSource validates the effective NFO probe against the requested
+// source. For version groups the unmarked anchor may keep using the shared NFO
+// (or its read-only legacy fallback); marked members only reach this through
+// probeMatchedNFO.
+func (a *App) nfoEntryForSource(m store.Movie, sourcePath string) nfoCacheEntry {
+	if sourcePath == "" {
+		sourcePath = m.SourcePath
+	}
+	path := m.NFOPath
+	if path == "" {
+		path = m.VersionNFOPath
+	}
+	entry := a.cachedNFOEntry(path)
 	if entry.hasProbeSource() {
-		url, hash, err := scanner.ReadSourceWithHash(m.SourcePath)
+		url, hash, err := scanner.ReadSourceWithHash(sourcePath)
 		if err != nil || !entry.source.MatchesSource(url, hash) {
 			changed := err == nil && (entry.source.ProbeHash != "" || strings.TrimSpace(entry.source.ProbeURL) != "")
 			return nfoCacheEntry{streams: genericVideoStream(), runtime: entry.runtime, stale: true, sourceChanged: changed}

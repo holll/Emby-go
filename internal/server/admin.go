@@ -67,6 +67,7 @@ func (a *App) adminLibraries(c *gin.Context) {
 			"Id":                      lib.ID,
 			"Name":                    lib.Name,
 			"Path":                    lib.Path,
+			"Paths":                   lib.Roots(),
 			"count":                   counts[lib.ID],
 			"cover":                   cover,
 			"cover_tag":               coverTag,
@@ -182,16 +183,64 @@ func (a *App) adminLibraryCoverDelete(c *gin.Context) {
 }
 
 func (a *App) adminAddLibrary(c *gin.Context) {
-	var req struct{ Name, Path string }
-	if c.ShouldBindJSON(&req) != nil || req.Name == "" || req.Path == "" {
+	var req struct {
+		Name  string
+		Path  string
+		Paths []string
+	}
+	if c.ShouldBindJSON(&req) != nil {
 		apiError(c, 400, "name and path required")
 		return
 	}
-	v, e := a.db.AddLibrary(req.Name, req.Path)
+	paths := req.Paths
+	if len(paths) == 0 && req.Path != "" {
+		paths = []string{req.Path}
+	}
+	v, e := a.db.AddLibraryWithPaths(req.Name, paths)
 	if e != nil {
-		apiError(c, 400, e.Error())
+		status := 400
+		if errors.Is(e, store.ErrLibraryRootConflict) {
+			status = 409
+		}
+		apiError(c, status, e.Error())
 		return
 	}
+	a.cache.Clear()
+	c.JSON(200, v)
+}
+
+func (a *App) adminUpdateLibrary(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		apiError(c, 404, "not found")
+		return
+	}
+	var req struct {
+		Name  string
+		Path  string
+		Paths []string
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		apiError(c, 400, "invalid library update")
+		return
+	}
+	paths := req.Paths
+	if len(paths) == 0 && req.Path != "" {
+		paths = []string{req.Path}
+	}
+	v, e := a.db.UpdateLibrary(id, req.Name, paths)
+	if e != nil {
+		status := 400
+		switch {
+		case errors.Is(e, sql.ErrNoRows):
+			status = 404
+		case errors.Is(e, store.ErrLibraryRootConflict):
+			status = 409
+		}
+		apiError(c, status, e.Error())
+		return
+	}
+	a.cache.Clear()
 	c.JSON(200, v)
 }
 

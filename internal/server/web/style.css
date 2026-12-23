@@ -1389,6 +1389,10 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   margin: 0; color: var(--muted); font-size: var(--text-12); line-height: 1.5; overflow-wrap: anywhere; user-select: text;
 }
+.library-edit-modal { width: min(640px, 100%); }
+.library-path-list { display: grid; gap: var(--space-8); }
+.library-path-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-8); align-items: center; }
+.library-path-row input { width: 100%; }
 .library-auto-scrape { display: flex; align-items: center; gap: var(--space-8); min-height: 44px; color: var(--muted); font-size: var(--text-12); }
 .library-auto-scrape input { inline-size: 18px; block-size: 18px; accent-color: var(--accent); }
 .library-card-actions { display: grid; gap: var(--space-8); padding: var(--space-12) var(--space-14) var(--space-14); margin-top: auto; }

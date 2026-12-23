@@ -93,6 +93,8 @@ func (s *Store) EntityNamesVisible(kind string, libraryID int64, visible []int64
 	query := "SELECT COALESCE(movies." + column + ",'') FROM movies WHERE " + where
 	if kind == "Person" {
 		query = "SELECT DISTINCT ma.actor_name FROM movies JOIN movie_actors ma ON ma.movie_id=movies.id WHERE " + where
+	} else if kind == "Tag" {
+		query = "SELECT COALESCE(movies.tags,''),COALESCE(movies.version_tags,'[]') FROM movies WHERE " + where
 	}
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -102,11 +104,18 @@ func (s *Store) EntityNamesVisible(kind string, libraryID int64, visible []int64
 	seen := map[string]bool{}
 	for rows.Next() {
 		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		var names []string
+		if kind == "Tag" {
+			var derived string
+			if err := rows.Scan(&raw, &derived); err != nil {
+				return nil, err
+			}
+			names = append(parseStrings(raw), parseStrings(derived)...)
+		} else if err := rows.Scan(&raw); err != nil {
 			return nil, err
-		}
-		names := []string{raw}
-		if kind != "Person" {
+		} else if kind == "Person" {
+			names = []string{raw}
+		} else {
 			names = parseStrings(raw)
 		}
 		for _, name := range names {
@@ -138,8 +147,14 @@ func (s *Store) EntityPosterVisible(kind, name string, libraryID int64, visible 
 		where += " AND EXISTS (SELECT 1 FROM movie_actors ma WHERE ma.movie_id=movies.id AND ma.actor_name=?)"
 		args = append(args, name)
 	} else {
-		where += " AND movies." + column + " LIKE ? ESCAPE '\\'"
-		args = append(args, "%\""+escapeLike(strings.ReplaceAll(name, `"`, ""))+"\"%")
+		pattern := "%\"" + escapeLike(strings.ReplaceAll(name, `"`, "")) + "\"%"
+		if kind == "Tag" {
+			where += " AND (movies.tags LIKE ? ESCAPE '\\' OR movies.version_tags LIKE ? ESCAPE '\\')"
+			args = append(args, pattern, pattern)
+		} else {
+			where += " AND movies." + column + " LIKE ? ESCAPE '\\'"
+			args = append(args, pattern)
+		}
 	}
 	var path string
 	err := s.db.QueryRow("SELECT movies.poster_path FROM movies WHERE "+where+" ORDER BY movies.id DESC LIMIT 1", args...).Scan(&path)

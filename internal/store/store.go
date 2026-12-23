@@ -53,9 +53,10 @@ type visibleCountSnapshot struct {
 }
 
 type Library struct {
-	ID   int64  `json:"Id"`
-	Name string `json:"Name"`
-	Path string `json:"Path"`
+	ID    int64    `json:"Id"`
+	Name  string   `json:"Name"`
+	Path  string   `json:"Path"`
+	Paths []string `json:"Paths"`
 }
 
 type Movie struct {
@@ -94,6 +95,9 @@ type Movie struct {
 	RuntimeSeconds    int64
 	AdditionalParts   []string
 	AlternateVersions []AlternateVersion `json:"-"`
+	VersionGroupKey   string             `json:"-"` // Group-owned stable identity; never written by ordinary movie upserts.
+	VersionTags       []string           `json:"-"` // Derived from version members, kept apart from manual NFO Tags.
+	VersionNFOPath    string             `json:"-"` // Read-only legacy per-version NFO fallback; never a write target.
 	// CreatedAt 首次入库时间（重扫不变），UpdatedAt 最近一次索引更新时间。
 	// 对应 Emby 的 DateCreated / DateModified；存储为 RFC3339 字符串。
 	CreatedAt string `json:"created_at"`
@@ -351,19 +355,48 @@ func (s *Store) APIKeys() ([]APIKey, error) {
 }
 
 func (s *Store) AddLibrary(name, path string) (Library, error) {
-	var id int64
-	err := s.db.QueryRow("INSERT INTO libraries(name,path) VALUES(?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name RETURNING id", name, path).Scan(&id)
+	var out Library
+	err := s.writeTx(func(tx *sql.Tx) error {
+		out = Library{}
+		var id int64
+		err := tx.QueryRow("SELECT library_id FROM library_paths WHERE path=?", path).Scan(&id)
+		switch {
+		case err == nil:
+			if _, err := tx.Exec("UPDATE libraries SET name=? WHERE id=?", name, id); err != nil {
+				return err
+			}
+		case errors.Is(err, sql.ErrNoRows):
+			if err := tx.QueryRow("INSERT INTO libraries(name,path) VALUES(?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name RETURNING id", name, path).Scan(&id); err != nil {
+				return fmt.Errorf("insert library %q: %w", path, err)
+			}
+		default:
+			return err
+		}
+		if _, err := tx.Exec("INSERT OR IGNORE INTO library_paths(library_id,path,position) VALUES(?,?,(SELECT COALESCE(MAX(position)+1,0) FROM library_paths WHERE library_id=?))", id, path, id); err != nil {
+			return err
+		}
+		var loadErr error
+		out, loadErr = loadLibraryByID(tx, id)
+		return loadErr
+	})
 	if err != nil {
-		return Library{}, fmt.Errorf("insert library %q: %w", path, err)
+		return Library{}, err
 	}
-	return Library{ID: id, Name: name, Path: path}, nil
+	return out, nil
 }
 
 // Library 按 id 返回单个启用的媒体库。
 func (s *Store) Library(id int64) (Library, error) {
 	var v Library
 	err := s.db.QueryRow("SELECT id,name,path FROM libraries WHERE id=? AND enabled=1", id).Scan(&v.ID, &v.Name, &v.Path)
-	return v, err
+	if err != nil {
+		return v, err
+	}
+	libs := []Library{v}
+	if err := attachLibraryPaths(s.db, libs); err != nil {
+		return Library{}, err
+	}
+	return libs[0], nil
 }
 
 func (s *Store) Libraries() ([]Library, error) {
@@ -380,7 +413,13 @@ func (s *Store) Libraries() ([]Library, error) {
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := attachLibraryPaths(s.db, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // MoveLibrary 把媒体库在显示顺序里上移/下移一位（与相邻库交换位置）。
@@ -458,7 +497,13 @@ func librariesTx(tx *sql.Tx) ([]Library, error) {
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := attachLibraryPaths(tx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // LibraryCounts 返回每个媒体库的影片数量（管理端媒体库页展示用），
@@ -710,10 +755,10 @@ func (s *Store) kvValue(key string) (string, error) {
 
 // refreshFeaturesTx 在给定事务内重写一部影片的特征行：先删后插，保证与当前元数据一致。
 func refreshFeaturesTx(tx *sql.Tx, movieID int64) error {
-	var genres, tags, studios, director, series, collection string
-	err := tx.QueryRow(`SELECT COALESCE(genres,''), COALESCE(tags,''), COALESCE(studios,''),
+	var genres, tags, versionTags, studios, director, series, collection string
+	err := tx.QueryRow(`SELECT COALESCE(genres,''), COALESCE(tags,''), COALESCE(version_tags,'[]'), COALESCE(studios,''),
 		COALESCE(director,''), COALESCE(series,''), COALESCE(collection,'')
-		FROM movies WHERE id=?`, movieID).Scan(&genres, &tags, &studios, &director, &series, &collection)
+		FROM movies WHERE id=?`, movieID).Scan(&genres, &tags, &versionTags, &studios, &director, &series, &collection)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -738,6 +783,7 @@ func refreshFeaturesTx(tx *sql.Tx, movieID int64) error {
 	}
 	addList(FeatureGenre, genres, WeightGenre)
 	addList(FeatureTag, tags, WeightTag)
+	addList(FeatureTag, versionTags, WeightTag)
 	addList(FeatureStudio, studios, WeightStudio)
 	add(FeatureDirector, director, WeightDirector)
 	// 系列取 <set><name>（collection），没有 set 时退回 <series>。
@@ -1022,8 +1068,8 @@ func (s *Store) DeleteLibrary(id int64) error {
 
 func movieScan(row *sql.Rows) (Movie, error) {
 	var m Movie
-	var genres, tags, studios, taglines, parts, extraBackdrops, autoMarks, versions, mt string
-	if err := row.Scan(&m.ID, &m.LibraryID, &m.SourcePath, &mt, &m.SourceProtocol, &m.SourceContainer, &m.Number, &m.Status, &m.NFOPath, &m.OutputDir, &m.Title, &m.OriginalTitle, &m.Plot, &m.Year, &m.Premiere, &m.Rating, &m.Director, &m.Series, &m.Maker, &m.Label, &m.Collection, &m.OfficialRating, &m.SortName, &taglines, &m.ProviderID, &genres, &tags, &studios, &m.PosterPath, &m.BackdropPath, &m.LandscapePath, &m.RuntimeSeconds, &parts, &extraBackdrops, &autoMarks, &m.CreatedAt, &m.UpdatedAt, &m.LastScrapeAt, &m.LastScrapeError, &versions); err != nil {
+	var genres, tags, studios, taglines, parts, extraBackdrops, autoMarks, versions, versionTags, mt string
+	if err := row.Scan(&m.ID, &m.LibraryID, &m.SourcePath, &mt, &m.SourceProtocol, &m.SourceContainer, &m.Number, &m.Status, &m.NFOPath, &m.OutputDir, &m.Title, &m.OriginalTitle, &m.Plot, &m.Year, &m.Premiere, &m.Rating, &m.Director, &m.Series, &m.Maker, &m.Label, &m.Collection, &m.OfficialRating, &m.SortName, &taglines, &m.ProviderID, &genres, &tags, &studios, &m.PosterPath, &m.BackdropPath, &m.LandscapePath, &m.RuntimeSeconds, &parts, &extraBackdrops, &autoMarks, &m.CreatedAt, &m.UpdatedAt, &m.LastScrapeAt, &m.LastScrapeError, &versions, &m.VersionGroupKey, &versionTags, &m.VersionNFOPath); err != nil {
 		return Movie{}, err
 	}
 	m.Genres = parseStrings(genres)
@@ -1033,6 +1079,7 @@ func movieScan(row *sql.Rows) (Movie, error) {
 	m.AdditionalParts = parseStrings(parts)
 	m.ExtraBackdrops = parseStrings(extraBackdrops)
 	m.AutoMarks = parseStrings(autoMarks)
+	m.VersionTags = parseStrings(versionTags)
 	if versions != "" && versions != "[]" {
 		if err := json.Unmarshal([]byte(versions), &m.AlternateVersions); err != nil {
 			return Movie{}, fmt.Errorf("decode alternate_versions: %w", err)
@@ -1043,7 +1090,7 @@ func movieScan(row *sql.Rows) (Movie, error) {
 
 // Default only nullable metadata at the read boundary; preserve stored values,
 // scan conversion errors, and the raw columns used by filtering and ordering.
-const movieCols = "id,library_id,source_path,COALESCE(file_mtime,''),COALESCE(source_protocol,''),COALESCE(source_container,''),COALESCE(number,''),status,COALESCE(nfo_path,''),COALESCE(output_dir,''),COALESCE(title,''),COALESCE(original_title,''),COALESCE(plot,''),COALESCE(year,0),COALESCE(premiered,''),COALESCE(rating,0),COALESCE(director,''),COALESCE(series,''),COALESCE(maker,''),COALESCE(label,''),COALESCE(collection,''),COALESCE(official_rating,''),COALESCE(sortname,''),COALESCE(taglines,''),COALESCE(provider_id,''),COALESCE(genres,''),COALESCE(tags,''),COALESCE(studios,''),COALESCE(poster_path,''),COALESCE(backdrop_path,''),COALESCE(landscape_path,''),COALESCE(runtime_seconds,0),COALESCE(additional_parts,'[]'),extra_backdrops,auto_marks,COALESCE(created_at,''),COALESCE(updated_at,''),COALESCE(last_scrape_at,''),COALESCE(last_scrape_error,''),COALESCE(alternate_versions,'[]')"
+const movieCols = "id,library_id,source_path,COALESCE(file_mtime,''),COALESCE(source_protocol,''),COALESCE(source_container,''),COALESCE(number,''),status,COALESCE(nfo_path,''),COALESCE(output_dir,''),COALESCE(title,''),COALESCE(original_title,''),COALESCE(plot,''),COALESCE(year,0),COALESCE(premiered,''),COALESCE(rating,0),COALESCE(director,''),COALESCE(series,''),COALESCE(maker,''),COALESCE(label,''),COALESCE(collection,''),COALESCE(official_rating,''),COALESCE(sortname,''),COALESCE(taglines,''),COALESCE(provider_id,''),COALESCE(genres,''),COALESCE(tags,''),COALESCE(studios,''),COALESCE(poster_path,''),COALESCE(backdrop_path,''),COALESCE(landscape_path,''),COALESCE(runtime_seconds,0),COALESCE(additional_parts,'[]'),extra_backdrops,auto_marks,COALESCE(created_at,''),COALESCE(updated_at,''),COALESCE(last_scrape_at,''),COALESCE(last_scrape_error,''),COALESCE(alternate_versions,'[]'),COALESCE(version_group_key,''),COALESCE(version_tags,'[]'),COALESCE(version_nfo_path,'')"
 
 func (s *Store) Movie(id int64) (Movie, error) {
 	row, err := s.db.Query("SELECT "+movieCols+" FROM movies WHERE id=?", id)
@@ -1695,6 +1742,17 @@ func (s *Store) ManualSourcePaths(libraryID int64) (map[string]bool, error) {
 func NotFound(err error) bool   { return errors.Is(err, sql.ErrNoRows) }
 func (m Movie) IsVisible() bool { return m.Status == "success" || m.Status == "manual" }
 
+// HasVersions reports whether a persisted group has a recognized member beyond
+// a lone unmarked anchor. A folder with only <folder>.strm keeps its stable
+// group identity, but scraping and mark maintenance still treat it as an
+// ordinary single movie until another version exists.
+func (m Movie) HasVersions() bool {
+	if m.VersionGroupKey == "" {
+		return false
+	}
+	return len(m.AlternateVersions) > 0 || len(m.VersionTags) > 0 || m.SourcePath != legacyVersionAnchorPath(m.SourcePath)
+}
+
 // splitTerms 把查询参数拆成去空白的项。Emby 的 Genres/Tags/Studios 形如 "a|b"，
 // GenreIds/PersonIds 等形如 "a,b"；这里两种分隔符都接受。
 func splitTerms(value string) []string {
@@ -1764,8 +1822,14 @@ func (s *Store) EntityPoster(kind, name string, libraryID int64, collection stri
 		if !ok {
 			return "", nil
 		}
-		query += " AND " + column + " LIKE ? ESCAPE '\\'"
-		args = append(args, "%\""+escapeLike(strings.ReplaceAll(name, `"`, ""))+"\"%")
+		pattern := "%\"" + escapeLike(strings.ReplaceAll(name, `"`, "")) + "\"%"
+		if kind == "Tag" {
+			query += " AND (tags LIKE ? ESCAPE '\\' OR version_tags LIKE ? ESCAPE '\\')"
+			args = append(args, pattern, pattern)
+		} else {
+			query += " AND " + column + " LIKE ? ESCAPE '\\'"
+			args = append(args, pattern)
+		}
 	}
 	query += " ORDER BY id DESC LIMIT 1"
 	var path string

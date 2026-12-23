@@ -126,7 +126,7 @@ func baselineChecksum() string {
 // 摘要与明文都是 hex，迁移后行值固定 64 位。没有 DDL，参考库为空表时空跑。
 // LatestSchemaVersion 是最新迁移的版本号，供跨包测试断言「已迁移到完整结构」。
 // 新增迁移时同步改成新迁移的常量。
-const LatestSchemaVersion = alternateVersionsMigrationVersion
+const LatestSchemaVersion = libraryPathsMigrationVersion
 
 const tokenHashMigrationVersion = 12
 
@@ -211,7 +211,7 @@ func validateSchema(db schemaDB) error {
 		applyMigration2, applyMigration3, applyMigration4, applyMigration5,
 		applyMigration6, applyMigration7, applyMigration8, applyMigration9,
 		applyMigration10, applyMigration11, applyMigration12, applyMigration13, applyMigration14, applyMigration15, applyMigration16, applyMigration17, applyMigration18, applyMigration19, applyMigration20, applyMigration21, applyMigration22, applyMigration23,
-		applyMigration24, applyMigration25, applyMigration26, applyMigration27,
+		applyMigration24, applyMigration25, applyMigration26, applyMigration27, applyMigration28, applyMigration29,
 	}
 	for _, apply := range migrations {
 		tx, err := reference.Begin()
@@ -1252,6 +1252,16 @@ func (s *Store) migrate() error {
 				rows.Close()
 				return fmt.Errorf("unsupported or modified schema migration %d", version)
 			}
+		case versionGroupsMigrationVersion:
+			if checksum != migration28Checksum() {
+				rows.Close()
+				return fmt.Errorf("unsupported or modified schema migration %d", version)
+			}
+		case libraryPathsMigrationVersion:
+			if checksum != migration29Checksum() {
+				rows.Close()
+				return fmt.Errorf("unsupported or modified schema migration %d", version)
+			}
 		default:
 			rows.Close()
 			return fmt.Errorf("unsupported or modified schema migration %d", version)
@@ -1398,6 +1408,16 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
+	if !applied[versionGroupsMigrationVersion] {
+		if err := applyMigration28(tx); err != nil {
+			return err
+		}
+	}
+	if !applied[libraryPathsMigrationVersion] {
+		if err := applyMigration29(tx); err != nil {
+			return err
+		}
+	}
 	if err := validateSchema(tx); err != nil {
 		return fmt.Errorf("validate schema: %w", err)
 	}
@@ -1535,6 +1555,16 @@ func (s *Store) migrate() error {
 	if !applied[alternateVersionsMigrationVersion] {
 		if _, err := tx.Exec("INSERT INTO schema_migrations(version,checksum,applied_at) VALUES(?,?,?)", alternateVersionsMigrationVersion, migration27Checksum(), now); err != nil {
 			return fmt.Errorf("record schema migration %d: %w", alternateVersionsMigrationVersion, err)
+		}
+	}
+	if !applied[versionGroupsMigrationVersion] {
+		if _, err := tx.Exec("INSERT INTO schema_migrations(version,checksum,applied_at) VALUES(?,?,?)", versionGroupsMigrationVersion, migration28Checksum(), now); err != nil {
+			return fmt.Errorf("record schema migration %d: %w", versionGroupsMigrationVersion, err)
+		}
+	}
+	if !applied[libraryPathsMigrationVersion] {
+		if _, err := tx.Exec("INSERT INTO schema_migrations(version,checksum,applied_at) VALUES(?,?,?)", libraryPathsMigrationVersion, migration29Checksum(), now); err != nil {
+			return fmt.Errorf("record schema migration %d: %w", libraryPathsMigrationVersion, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {

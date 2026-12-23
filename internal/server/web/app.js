@@ -399,6 +399,7 @@ async function pageLibraries() {
       </div>
       ${items.length ? `<div class="library-grid">${items.map((item, index) => {
         const id = esc(item.Id), open = expanded.has(String(item.Id));
+        const paths = Array.isArray(item.Paths) && item.Paths.length ? item.Paths : [item.Path];
         return `<article class="library-card">
         <div class="library-cover">${item.cover
           ? `<img loading="lazy" width="480" height="270" src="${esc(item.cover)}?maxWidth=480${item.cover_tag ? '&amp;tag=' + esc(encodeURIComponent(item.cover_tag)) : ''}" alt="">`
@@ -413,13 +414,14 @@ async function pageLibraries() {
             <button type="button" class="btn btn-sm" data-lib-settings="${id}" aria-label="设置「${esc(item.Name)}」" aria-controls="library-settings-${id}" aria-expanded="${open}"><span>设置</span></button>
           </div>
           <div class="library-card-settings" id="library-settings-${id}"${open ? '' : ' hidden'}>
-            <p class="library-path mono" title="${esc(item.Path)}">${esc(item.Path)}</p>
+            ${paths.map(path => `<p class="library-path mono" title="${esc(path)}">${esc(path)}</p>`).join('')}
             ${me?.is_admin ? `<label class="library-auto-scrape"><input type="checkbox" data-auto-scrape="${id}"${item.auto_scrape_new ? ' checked' : ''}> 发现新媒体后自动刮削</label>` : ''}
             <div class="lib-order">
               <button type="button" class="icon-btn" data-lib-move="up" data-lib="${id}" title="上移" aria-label="上移「${esc(item.Name)}」"${index === 0 ? ' disabled' : ''}>${icon('arrow-up')}</button>
               <button type="button" class="icon-btn" data-lib-move="down" data-lib="${id}" title="下移" aria-label="下移「${esc(item.Name)}」"${index === items.length - 1 ? ' disabled' : ''}>${icon('arrow-down')}</button>
             </div>
             <div class="library-actions">
+              ${me?.is_admin ? `<button type="button" class="btn btn-sm" data-lib-edit="${id}" title="编辑名称与文件夹">${icon('edit')}<span>编辑</span></button>` : ''}
               <button type="button" class="btn btn-sm" data-lib-cover="${id}" title="上传封面图片">${icon('image')}<span>封面</span></button>
               <button type="button" class="btn btn-sm" data-lib-cover-preview="${id}">封面管理</button>
               ${item.cover ? `<button type="button" class="btn btn-sm" data-lib-cover-clear="${id}" title="移除封面（回退自动封面）">${icon('x')}<span>移除封面</span></button>` : ''}
@@ -438,7 +440,9 @@ async function pageLibraries() {
       <h2>添加媒体库</h2>
       <form id="library-form" class="field-grid">
         <div class="field"><label for="lib-name">名称</label><input id="lib-name" name="Name" placeholder="如 AV / FC2" required></div>
-        <div class="field"><label for="lib-path">目录路径</label><input id="lib-path" name="Path" placeholder="服务器上的绝对路径" required></div>
+        <div class="field full"><label>文件夹</label><div id="lib-paths" class="library-path-list"></div>
+          <div><button type="button" class="btn btn-sm" id="lib-add-path">${icon('plus')}<span>添加文件夹</span></button></div>
+        </div>
         <div class="form-foot" style="grid-column:1/-1"><button class="btn btn-accent">${icon('plus')}<span>添加</span></button></div>
       </form>
     </section>
@@ -482,11 +486,21 @@ async function pageLibraries() {
     panel?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     host.querySelector('#lib-name')?.focus({ preventScroll: true });
   });
+  const addFormPaths = host.querySelector('#lib-paths');
+  if (addFormPaths) {
+    const addPathRow = mountLibraryPathRows(addFormPaths, ['']);
+    // 兼容旧的自动化/脚本选择器；提交仍读取全部 data-lib-path 行。
+    const firstPath = addFormPaths.querySelector('input');
+    if (firstPath) firstPath.id = 'lib-path';
+    host.querySelector('#lib-add-path').addEventListener('click', () => addPathRow().querySelector('input')?.focus());
+  }
   host.querySelector('#library-form').addEventListener('submit', async event => {
     event.preventDefault();
-    const body = Object.fromEntries(new FormData(event.target));
+    const name = event.target.querySelector('#lib-name').value.trim();
+    const paths = [...event.target.querySelectorAll('[data-lib-path]')].map(input => input.value.trim()).filter(Boolean);
+    if (!name || !paths.length) { toast('请填写名称和至少一个文件夹', 'error'); return; }
     try {
-      const lib = await api('/libraries', { method: 'POST', body: JSON.stringify(body) });
+      const lib = await api('/libraries', { method: 'POST', body: JSON.stringify({ Name: name, Paths: paths }) });
       toast(`已添加媒体库「${lib.Name}」`);
       refresh();
     } catch (e) { toast(e.message, 'error'); }
@@ -514,6 +528,12 @@ async function pageLibraries() {
     } catch (e) { toast(e.message, 'error'); button.disabled = false; }
   }));
   // 上传封面：所有「封面」按钮共用同一个隐藏 file input，先记住目标库再打开选择器。
+  host.querySelectorAll('[data-lib-edit]').forEach(button => button.addEventListener('click', () => {
+    if (!current() || !me?.is_admin) return;
+    const library = items.find(item => String(item.Id) === button.dataset.libEdit);
+    if (!library) return;
+    openLibraryEditDialog({ library, onSaved: refresh });
+  }));
   host.querySelectorAll('[data-lib-cover-preview]').forEach(button => button.addEventListener('click', () => {
     const item = items.find(library => String(library.Id) === button.dataset.libCoverPreview);
     void openCoverDialog({ name: item.Name, library: item.Id, refresh });
@@ -546,6 +566,81 @@ async function pageLibraries() {
     try { await api('/libraries/' + button.dataset.libDelete, { method: 'DELETE' }); toast('媒体库已删除', 'ok'); refresh(); }
     catch (e) { toast(e.message, 'error'); }
   }));
+}
+
+// 媒体库可包含多个文件夹：同一编辑器用于新建表单和编辑弹窗。
+function mountLibraryPathRows(container, paths) {
+  const add = (value = '') => {
+    const row = document.createElement('div');
+    row.className = 'library-path-row';
+    const input = document.createElement('input');
+    input.type = 'text'; input.name = 'Paths'; input.value = value;
+    input.placeholder = '服务器上的绝对路径'; input.dataset.libPath = '';
+    input.setAttribute('aria-label', '文件夹路径');
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.className = 'icon-btn';
+    remove.title = '移除文件夹'; remove.setAttribute('aria-label', '移除文件夹');
+    remove.innerHTML = icon('x');
+    remove.addEventListener('click', () => {
+      if (container.children.length === 1) input.value = '';
+      else row.remove();
+    });
+    row.append(input, remove);
+    container.append(row);
+    return row;
+  };
+  (paths.length ? paths : ['']).forEach(add);
+  return add;
+}
+
+function openLibraryEditDialog({ library, onSaved }) {
+  const dialog = document.createElement('dialog');
+  dialog.id = 'library-edit-dialog';
+  dialog.className = 'scrape-overlay';
+  dialog.setAttribute('aria-labelledby', 'library-edit-title');
+  dialog.innerHTML = `<div class="scrape-modal library-edit-modal">
+    <header class="scrape-head"><strong id="library-edit-title">编辑媒体库</strong>
+      <form method="dialog"><button class="btn btn-sm">关闭</button></form></header>
+    <form class="scrape-body" data-library-edit-form>
+      <div class="field"><label for="library-edit-name">名称</label><input id="library-edit-name" name="Name" required></div>
+      <div class="field"><label>文件夹</label><div data-library-edit-paths class="library-path-list"></div>
+        <div><button type="button" class="btn btn-sm" data-library-edit-add>${icon('plus')}<span>添加文件夹</span></button></div>
+        <p class="hint" style="margin:0">保存后立即生效。被移除目录里已索引的影片会在下次完整扫描当前文件夹后清理；保存本身不触发扫描。</p>
+      </div>
+      <p class="hint" role="status" data-library-edit-status style="margin:0"></p>
+      <div class="row-actions"><button type="button" class="btn" data-library-edit-cancel>取消</button><button class="btn btn-accent" data-library-edit-save>保存</button></div>
+    </form></div>`;
+  document.body.append(dialog);
+  const form = dialog.querySelector('[data-library-edit-form]');
+  const nameInput = dialog.querySelector('#library-edit-name');
+  const pathsBox = dialog.querySelector('[data-library-edit-paths]');
+  const status = dialog.querySelector('[data-library-edit-status]');
+  const save = dialog.querySelector('[data-library-edit-save]');
+  const cancel = dialog.querySelector('[data-library-edit-cancel]');
+  nameInput.value = library.Name;
+  const addPathRow = mountLibraryPathRows(pathsBox, Array.isArray(library.Paths) && library.Paths.length ? library.Paths : [library.Path]);
+  dialog.querySelector('[data-library-edit-add]').addEventListener('click', () => addPathRow().querySelector('input')?.focus());
+  cancel.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const name = nameInput.value.trim();
+    const paths = [...pathsBox.querySelectorAll('[data-lib-path]')].map(input => input.value.trim()).filter(Boolean);
+    if (!name || !paths.length) { status.textContent = '请填写名称和至少一个文件夹。'; return; }
+    save.disabled = cancel.disabled = true;
+    status.textContent = '正在保存…';
+    try {
+      await api('/libraries/' + encodeURIComponent(library.Id), { method: 'PUT', body: JSON.stringify({ Name: name, Paths: paths }) });
+      toast(`已更新媒体库「${name}」`);
+      dialog.close();
+      onSaved?.();
+    } catch (e) {
+      status.textContent = e.message;
+      save.disabled = cancel.disabled = false;
+    }
+  });
+  dialog.showModal();
+  nameInput.focus();
 }
 
 /* ---------------------------------------------------------------- 单项封面 */

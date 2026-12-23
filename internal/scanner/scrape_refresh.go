@@ -86,8 +86,7 @@ func refreshScrapeGroup(ctx context.Context, s *store.Store, lib store.Library, 
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(lib.Path, write.SourcePath)
-		if err != nil || !filepath.IsLocal(rel) || movie.LibraryID != lib.ID || movie.SourcePath != write.SourcePath {
+		if _, ok := lib.RootForPath(write.SourcePath); !ok || movie.LibraryID != lib.ID || movie.SourcePath != write.SourcePath {
 			return store.ErrScanInventoryChanged
 		}
 		member, err := readMemberInput(candidate{path: movie.SourcePath})

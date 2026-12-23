@@ -136,7 +136,11 @@ func Run(ctx context.Context, db *store.Store, req Request, opts Options) (res R
 	if err != nil {
 		return res, err
 	}
-	rootPath, err := filepath.Abs(lib.Path)
+	libraryRoot, ok := lib.RootForPath(movie.SourcePath)
+	if !ok {
+		return res, errors.New("artwork path outside library")
+	}
+	rootPath, err := filepath.Abs(libraryRoot)
 	if err != nil {
 		return res, err
 	}
@@ -267,7 +271,7 @@ func Run(ctx context.Context, db *store.Store, req Request, opts Options) (res R
 	}
 	// Recover a previously installed independent poster after an index error.
 	if !req.Overwrite && realImage(files, targetFile) {
-		err = db.CompareAndSwapArtworkFiles(ctx, movie, lib.Path, res.PosterPath, store.ArtworkFiles{Prepare: verify})
+		err = db.CompareAndSwapArtworkFiles(ctx, movie, libraryRoot, res.PosterPath, store.ArtworkFiles{Prepare: verify})
 		if err != nil {
 			return res, err
 		}
@@ -339,7 +343,7 @@ func Run(ctx context.Context, db *store.Store, req Request, opts Options) (res R
 		installed = true
 		return nil
 	}
-	err = db.CompareAndSwapArtworkFiles(ctx, movie, lib.Path, res.PosterPath, store.ArtworkFiles{Prepare: verify, Commit: commit})
+	err = db.CompareAndSwapArtworkFiles(ctx, movie, libraryRoot, res.PosterPath, store.ArtworkFiles{Prepare: verify, Commit: commit})
 	if installed {
 		res.Changed = true
 	}

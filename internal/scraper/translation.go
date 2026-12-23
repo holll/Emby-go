@@ -44,9 +44,14 @@ func (s *Scraper) TranslateExisting(ctx context.Context, movie store.Movie, opts
 	if !opts.Title && !opts.Plot {
 		return skip("no fields selected")
 	}
-	path := strings.TrimSpace(movie.NFOPath)
-	if path == "" {
-		path = nfo.SidecarPath(movie.SourcePath, len(movie.AdditionalParts) > 0)
+	var path string
+	if movie.VersionGroupKey != "" {
+		path = nfo.SharedVersionNFOPath(movie.SourcePath)
+	} else {
+		path = strings.TrimSpace(movie.NFOPath)
+		if path == "" {
+			path = nfo.SidecarPath(movie.SourcePath, len(movie.AdditionalParts) > 0)
+		}
 	}
 	snap, err := nfo.ReadTranslationSnapshot(path)
 	if errors.Is(err, os.ErrNotExist) {

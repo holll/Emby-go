@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -70,6 +72,19 @@ type ScanGroupCommitResult struct {
 type ScanMovieEvidence struct {
 	ID              int64
 	AdditionalParts []string
+	VersionGroupKey string
+	Manual          bool
+	Protected       bool
+}
+
+// VersionGroupContext is the existing identity information a single-file
+// rescan needs without loading the whole library: the current default path of
+// the group (if any) and member rows whose metadata/user data must not be
+// overwritten by promotion.
+type VersionGroupContext struct {
+	ExistingDefault string
+	HasExisting     bool
+	Protected       map[string]bool
 }
 
 // LoadScanGroups returns all committed group baselines for a library.
@@ -109,7 +124,10 @@ func (s *Store) LoadScanGroups(libraryID int64) (map[string]ScanGroupState, erro
 // path. Scanner compares this evidence with the persisted source list; an
 // unrelated rows rewrite invalidates the baseline through the write helpers.
 func (s *Store) LoadScanIndexEvidence(libraryID int64) (map[string]ScanMovieEvidence, error) {
-	rows, err := s.db.Query(`SELECT id, source_path, additional_parts FROM movies WHERE library_id = ?`, libraryID)
+	rows, err := s.db.Query(`SELECT id, source_path, additional_parts, COALESCE(version_group_key,''),
+		CASE WHEN status='manual' THEN 1 ELSE 0 END,
+		CASE WHEN EXISTS(SELECT 1 FROM userdata WHERE movie_id=movies.id) OR EXISTS(SELECT 1 FROM playback_sessions WHERE movie_id=movies.id) THEN 1 ELSE 0 END
+		FROM movies WHERE library_id = ?`, libraryID)
 	if err != nil {
 		return nil, err
 	}
@@ -118,13 +136,96 @@ func (s *Store) LoadScanIndexEvidence(libraryID int64) (map[string]ScanMovieEvid
 	for rows.Next() {
 		var item ScanMovieEvidence
 		var path, parts string
-		if err := rows.Scan(&item.ID, &path, &parts); err != nil {
+		var manual, protected int
+		if err := rows.Scan(&item.ID, &path, &parts, &item.VersionGroupKey, &manual, &protected); err != nil {
 			return nil, err
 		}
 		item.AdditionalParts = decodeAdditionalParts(parts)
+		item.Manual = manual == 1
+		item.Protected = protected == 1
 		evidence[path] = item
 	}
 	return evidence, rows.Err()
+}
+
+// VersionGroupContext loads the identity evidence for one version group on a
+// single-file rescan. It prefers the stable group identity, then the previous
+// anchor-keyed baseline, overlapping baselines from an earlier grouping shape,
+// and finally the legacy anchor row.
+func (s *Store) VersionGroupContext(libraryID int64, groupKey string, memberPaths []string, anchorPath string) (VersionGroupContext, error) {
+	ctx := VersionGroupContext{Protected: make(map[string]bool)}
+	query := func(dst *string, q string, args ...any) (bool, error) {
+		err := s.db.QueryRow(q, args...).Scan(dst)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	found, err := query(&ctx.ExistingDefault,
+		`SELECT source_path FROM movies WHERE library_id=? AND version_group_key=? LIMIT 1`, libraryID, groupKey)
+	if err != nil {
+		return ctx, err
+	}
+	if !found {
+		found, err = query(&ctx.ExistingDefault,
+			`SELECT p.source_path FROM scan_group_sources p
+			 JOIN movies m ON m.library_id=p.library_id AND m.source_path=p.source_path
+			 WHERE p.library_id=? AND p.group_key=? AND p.role='primary' AND p.expected_movie_id>0
+			 LIMIT 1`, libraryID, groupKey)
+		if err != nil {
+			return ctx, err
+		}
+	}
+	if !found && len(memberPaths) > 0 {
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(memberPaths)), ",")
+		args := []any{libraryID}
+		for _, path := range memberPaths {
+			args = append(args, path)
+		}
+		found, err = query(&ctx.ExistingDefault,
+			`SELECT p.source_path FROM scan_group_sources cur
+			 JOIN scan_group_sources p ON p.library_id=cur.library_id AND p.group_key=cur.group_key AND p.role='primary'
+			 JOIN movies m ON m.library_id=p.library_id AND m.source_path=p.source_path
+			 WHERE cur.library_id=? AND cur.source_path IN (`+marks+`) AND p.expected_movie_id>0
+			 LIMIT 1`, args...)
+		if err != nil {
+			return ctx, err
+		}
+	}
+	if !found && anchorPath != "" {
+		found, err = query(&ctx.ExistingDefault,
+			`SELECT source_path FROM movies WHERE library_id=? AND source_path=?`, libraryID, anchorPath)
+		if err != nil {
+			return ctx, err
+		}
+	}
+	ctx.HasExisting = found
+	if len(memberPaths) > 0 {
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(memberPaths)), ",")
+		args := []any{libraryID}
+		for _, path := range memberPaths {
+			args = append(args, path)
+		}
+		rows, err := s.db.Query(`SELECT source_path FROM movies WHERE library_id=? AND source_path IN (`+marks+`) AND
+			(status='manual' OR EXISTS(SELECT 1 FROM userdata WHERE movie_id=movies.id) OR EXISTS(SELECT 1 FROM playback_sessions WHERE movie_id=movies.id))`, args...)
+		if err != nil {
+			return ctx, err
+		}
+		for rows.Next() {
+			var path string
+			if err := rows.Scan(&path); err != nil {
+				rows.Close()
+				return ctx, err
+			}
+			ctx.Protected[path] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return ctx, err
+		}
+		rows.Close()
+	}
+	return ctx, nil
 }
 
 func decodeAdditionalParts(text string) []string {
@@ -161,7 +262,75 @@ func validateScanLibraryTx(tx *sql.Tx, lib Library) error {
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && path != lib.Path) {
 		return ErrScanLibraryChanged
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	paths, err := readLibraryPaths(tx, lib.ID)
+	if err != nil {
+		return err
+	}
+	if len(paths) == 0 {
+		paths = []string{path}
+	}
+	if !slices.Equal(paths, lib.Roots()) {
+		return ErrScanLibraryChanged
+	}
+	return nil
+}
+
+// resolveVersionGroupMovieTx finds the row that already owns this version
+// group's identity, before any old baseline is invalidated. When promotion
+// changes the default member, the same row is rekeyed to the new SourcePath so
+// userdata, playlists and manual metadata keep their movie ID.
+func resolveVersionGroupMovieTx(tx *sql.Tx, libraryID int64, groupKey string, sourcePaths []string, anchorPath string) (id int64, path string, found bool, err error) {
+	lookup := func(dstID *int64, dstPath *string, q string, args ...any) (bool, error) {
+		e := tx.QueryRow(q, args...).Scan(dstID, dstPath)
+		if errors.Is(e, sql.ErrNoRows) {
+			return false, nil
+		}
+		return e == nil, e
+	}
+	if found, err = lookup(&id, &path, `SELECT id, source_path FROM movies WHERE library_id=? AND version_group_key=? LIMIT 1`, libraryID, groupKey); err != nil {
+		return 0, "", false, err
+	}
+	if !found {
+		found, err = lookup(&id, &path, `SELECT m.id, m.source_path FROM scan_group_sources p JOIN movies m ON m.library_id=p.library_id AND m.source_path=p.source_path
+			WHERE p.library_id=? AND p.group_key=? AND p.role='primary' AND p.expected_movie_id>0 LIMIT 1`, libraryID, groupKey)
+		if err != nil {
+			return 0, "", false, err
+		}
+	}
+	if !found && len(sourcePaths) > 0 {
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(sourcePaths)), ",")
+		args := []any{libraryID}
+		for _, sp := range sourcePaths {
+			args = append(args, sp)
+		}
+		found, err = lookup(&id, &path, `SELECT m.id, m.source_path FROM scan_group_sources cur
+			JOIN scan_group_sources p ON p.library_id=cur.library_id AND p.group_key=cur.group_key AND p.role='primary'
+			JOIN movies m ON m.library_id=p.library_id AND m.source_path=p.source_path
+			WHERE cur.library_id=? AND cur.source_path IN (`+marks+`) AND p.expected_movie_id>0 LIMIT 1`, args...)
+		if err != nil {
+			return 0, "", false, err
+		}
+	}
+	if !found && anchorPath != "" {
+		found, err = lookup(&id, &path, `SELECT id, source_path FROM movies WHERE library_id=? AND source_path=?`, libraryID, anchorPath)
+		if err != nil {
+			return 0, "", false, err
+		}
+	}
+	return id, path, found, nil
+}
+
+func movieRowProtectedTx(tx *sql.Tx, id int64) (bool, error) {
+	var status string
+	var used int
+	err := tx.QueryRow(`SELECT status, CASE WHEN EXISTS(SELECT 1 FROM userdata WHERE movie_id=?) OR EXISTS(SELECT 1 FROM playback_sessions WHERE movie_id=?) THEN 1 ELSE 0 END FROM movies WHERE id=?`, id, id, id).Scan(&status, &used)
+	if err != nil {
+		return false, err
+	}
+	return status == "manual" || used == 1, nil
 }
 
 func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fingerprint string, fingerprintVersion int64, outcome string, movies []ScanGroupMovie, sources []ScanGroupSource) (ScanGroupCommitResult, error) {
@@ -205,6 +374,17 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 		if err := validateScanLibraryTx(tx, lib); err != nil {
 			return err
 		}
+		var rekeyID int64
+		var rekeyPath string
+		rekeyFound := false
+		if strings.HasPrefix(groupKey, "versions:") && len(movies) > 0 {
+			anchorPath := legacyVersionAnchorPath(movies[0].Movie.SourcePath)
+			var err error
+			rekeyID, rekeyPath, rekeyFound, err = resolveVersionGroupMovieTx(tx, libraryID, groupKey, sourcePaths, anchorPath)
+			if err != nil {
+				return err
+			}
+		}
 		// A source changing groups retires every overlapping old baseline before
 		// the replacement is saved. Otherwise a later old-group commit could
 		// delete a retained movie through obsolete expected_movie_id evidence.
@@ -213,6 +393,41 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 		}
 		if _, err := tx.Exec(`DELETE FROM scan_groups WHERE library_id = ? AND group_key = ?`, libraryID, groupKey); err != nil {
 			return err
+		}
+		if rekeyFound && rekeyPath != movies[0].Movie.SourcePath {
+			oldID, oldPath := rekeyID, rekeyPath
+			targetPath := movies[0].Movie.SourcePath
+			{
+				var targetID int64
+				err := tx.QueryRow(`SELECT id FROM movies WHERE library_id=? AND source_path=?`, libraryID, targetPath).Scan(&targetID)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if err == nil && targetID != oldID {
+					protectedTarget, err := movieRowProtectedTx(tx, targetID)
+					if err != nil {
+						return err
+					}
+					if protectedTarget {
+						return ErrScanInventoryChanged
+					}
+					res, err := tx.Exec(`DELETE FROM movies WHERE id=?`, targetID)
+					if err != nil {
+						return err
+					}
+					removed, err := res.RowsAffected()
+					if err != nil {
+						return err
+					}
+					result.Deleted += int(removed)
+				}
+				if err := InvalidateScanGroupsForPathsTx(tx, libraryID, []string{oldPath}); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`UPDATE movies SET source_path=?, updated_at=? WHERE id=?`, targetPath, time.Now().UTC().Format(time.RFC3339), oldID); err != nil {
+					return err
+				}
+			}
 		}
 
 		// Protected old rows on dependency paths are kept rather than deleted.
@@ -273,11 +488,15 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 				if err != nil {
 					return err
 				}
-				versionsChanged, err := syncAlternateVersionsTx(tx, previousID.Int64, entry.Movie.AlternateVersions)
+				versionsChanged, err := syncVersionGroupFieldsTx(tx, previousID.Int64, entry.Movie)
 				if err != nil {
 					return err
 				}
-				if changed || versionsChanged {
+				nfoChanged, err := syncVersionGroupNFOPathTx(tx, previousID.Int64, entry.Movie)
+				if err != nil {
+					return err
+				}
+				if changed || versionsChanged || nfoChanged {
 					result.Updated++
 				}
 				result.MovieIDs[entry.Movie.SourcePath] = previousID.Int64
@@ -294,11 +513,15 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 					if err != nil {
 						return err
 					}
-					versionsChanged, err := syncAlternateVersionsTx(tx, previousID.Int64, entry.Movie.AlternateVersions)
+					versionsChanged, err := syncVersionGroupFieldsTx(tx, previousID.Int64, entry.Movie)
 					if err != nil {
 						return err
 					}
-					if changed || versionsChanged {
+					nfoChanged, err := syncVersionGroupNFOPathTx(tx, previousID.Int64, entry.Movie)
+					if err != nil {
+						return err
+					}
+					if changed || versionsChanged || nfoChanged {
 						result.Updated++
 					}
 					result.MovieIDs[entry.Movie.SourcePath] = previousID.Int64
@@ -318,7 +541,7 @@ func (s *Store) commitScanGroup(ctx context.Context, lib Library, groupKey, fing
 			if err != nil {
 				return err
 			}
-			if _, err := syncAlternateVersionsTx(tx, id, entry.Movie.AlternateVersions); err != nil {
+			if _, err := syncVersionGroupFieldsTx(tx, id, entry.Movie); err != nil {
 				return err
 			}
 			if err := updateScanActorsTx(tx, id, entry.Actors); err != nil {
@@ -470,16 +693,51 @@ func filterProtectedVersions(versions []AlternateVersion, protected map[string]p
 	return kept
 }
 
-func syncAlternateVersionsTx(tx *sql.Tx, id int64, versions []AlternateVersion) (bool, error) {
+func syncVersionGroupFieldsTx(tx *sql.Tx, id int64, m Movie) (bool, error) {
+	versions := m.AlternateVersions
 	if versions == nil {
 		versions = []AlternateVersion{}
 	}
-	encoded, err := json.Marshal(versions)
+	encodedVersions, err := json.Marshal(versions)
 	if err != nil {
 		return false, err
 	}
-	res, err := tx.Exec(`UPDATE movies SET alternate_versions=?, updated_at=? WHERE id=? AND COALESCE(alternate_versions,'[]')<>?`,
-		string(encoded), time.Now().UTC().Format(time.RFC3339), id, string(encoded))
+	tags := m.VersionTags
+	if tags == nil {
+		tags = []string{}
+	}
+	encodedTags, err := json.Marshal(tags)
+	if err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`UPDATE movies SET alternate_versions=?,version_group_key=?,version_tags=?,version_nfo_path=?,updated_at=?
+		WHERE id=? AND (COALESCE(alternate_versions,'[]')<>? OR COALESCE(version_group_key,'')<>? OR COALESCE(version_tags,'[]')<>? OR COALESCE(version_nfo_path,'')<>?)`,
+		string(encodedVersions), m.VersionGroupKey, string(encodedTags), m.VersionNFOPath, time.Now().UTC().Format(time.RFC3339), id,
+		string(encodedVersions), m.VersionGroupKey, string(encodedTags), m.VersionNFOPath)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// legacyVersionAnchorPath returns the canonical unmarked anchor path for a
+// version-group member (its directory's <folder>.strm). It is only a lookup
+// hint for legacy baselines; the anchor is never required to exist.
+func legacyVersionAnchorPath(memberPath string) string {
+	dir := filepath.Dir(memberPath)
+	return filepath.Join(dir, filepath.Base(dir)+".strm")
+}
+
+// syncVersionGroupNFOPathTx keeps a version group's read/write NFO paths
+// aligned when metadata is preserved instead of being re-applied. Legacy
+// version NFOs are recorded only as a read-only fallback source.
+func syncVersionGroupNFOPathTx(tx *sql.Tx, id int64, m Movie) (bool, error) {
+	if m.VersionGroupKey == "" || (m.NFOPath == "" && m.VersionNFOPath == "") {
+		return false, nil
+	}
+	res, err := tx.Exec(`UPDATE movies SET nfo_path=?, version_nfo_path=? WHERE id=? AND (nfo_path<>? OR version_nfo_path<>?)`,
+		m.NFOPath, m.VersionNFOPath, id, m.NFOPath, m.VersionNFOPath)
 	if err != nil {
 		return false, err
 	}

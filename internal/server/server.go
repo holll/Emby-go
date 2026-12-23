@@ -721,6 +721,7 @@ func (a *App) routes() {
 	admin.DELETE("/security/ip-blocklist", a.adminMutateIPBlocklist)
 	admin.POST("/security/unlock", a.credentialLimited(a.adminUnlockAuth))
 	admin.POST("/libraries", a.adminAddLibrary)
+	admin.PUT("/libraries/:id", a.adminUpdateLibrary)
 	admin.PUT("/libraries/:id/sprites", a.adminLibrarySprites)
 	admin.DELETE("/libraries/:id", a.adminDeleteLibrary)
 	admin.POST("/libraries/:id/move", a.adminMoveLibrary)

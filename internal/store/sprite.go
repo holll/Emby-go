@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"time"
 )
@@ -70,9 +71,15 @@ func (s *Store) SpriteSource(ctx context.Context, id int64) (Movie, string, erro
 	if err != nil {
 		return movie, "", err
 	}
-	var root string
-	err = s.db.QueryRowContext(ctx, "SELECT path FROM libraries WHERE id=? AND enabled=1", movie.LibraryID).Scan(&root)
-	return movie, root, err
+	paths, err := libraryRootsByID(s.db, movie.LibraryID, true)
+	if err != nil {
+		return movie, "", err
+	}
+	root, ok := Library{Paths: paths}.RootForPath(movie.SourcePath)
+	if !ok {
+		return movie, "", fmt.Errorf("%w: source outside library roots", ErrLibraryPathInvalid)
+	}
+	return movie, root, nil
 }
 
 // spriteWriteTx has the same failed-COMMIT connection hygiene as writeTxOnce,
@@ -190,11 +197,12 @@ func (s *Store) CompareAndSwapSpriteFiles(ctx context.Context, expected Movie, l
 		if !reflect.DeepEqual(movie, expected) {
 			return ErrSpriteChanged
 		}
-		var root string
-		if err := tx.QueryRowContext(ctx, "SELECT path FROM libraries WHERE id=? AND enabled=1", expected.LibraryID).Scan(&root); err != nil {
+		paths, err := libraryRootsByID(tx, expected.LibraryID, true)
+		if err != nil {
 			return err
 		}
-		if root != libraryRoot {
+		root, ok := Library{Paths: paths}.RootForPath(expected.SourcePath)
+		if !ok || filepath.Clean(root) != filepath.Clean(libraryRoot) {
 			return ErrSpriteChanged
 		}
 		if files.Commit != nil {

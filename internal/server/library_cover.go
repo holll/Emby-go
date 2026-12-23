@@ -72,9 +72,11 @@ func (a *App) generateLibraryCover(ctx context.Context, libraryID int64, opts co
 	}
 	// 库根目录里已有管理员放的海报/上传的封面时，生成结果不覆盖它：
 	// 那是明确的自定义封面，优先级高于自动拼贴。
-	if uploadedLibraryCover(library.Path) != "" || imageutil.FindPoster(library.Path) != "" {
-		result.Skipped, result.Reason = true, "custom cover kept"
-		return result, nil
+	for _, root := range library.Roots() {
+		if uploadedLibraryCover(root) != "" || imageutil.FindPoster(root) != "" {
+			result.Skipped, result.Reason = true, "custom cover kept"
+			return result, nil
+		}
 	}
 	previous, applied, err := a.db.AppliedLibraryCover(libraryID)
 	if err != nil {

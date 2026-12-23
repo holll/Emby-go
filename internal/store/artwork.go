@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"reflect"
 )
 
@@ -91,11 +92,12 @@ func (s *Store) CompareAndSwapArtworkFiles(ctx context.Context, expected Movie, 
 		if !reflect.DeepEqual(current, expected) {
 			return ErrArtworkChanged
 		}
-		var root string
-		if err := tx.QueryRow("SELECT path FROM libraries WHERE id=?", expected.LibraryID).Scan(&root); err != nil {
+		paths, err := libraryRootsByID(tx, expected.LibraryID, false)
+		if err != nil {
 			return err
 		}
-		if root != libraryRoot {
+		root, ok := Library{Paths: paths}.RootForPath(expected.SourcePath)
+		if !ok || filepath.Clean(root) != filepath.Clean(libraryRoot) {
 			return ErrArtworkChanged
 		}
 		if err := ctx.Err(); err != nil {

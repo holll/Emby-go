@@ -112,10 +112,7 @@ func (a *App) adminItemDetail(c *gin.Context) {
 
 	lockedFields := make([]string, 0)
 	lockData := false
-	nfoPath := movie.NFOPath
-	if nfoPath == "" {
-		nfoPath = nfo.SidecarPath(movie.SourcePath, len(movie.AdditionalParts) > 0)
-	}
+	nfoPath := movieReadNFOPath(movie)
 	if meta, err := nfo.Read(nfoPath); err == nil {
 		for field := range strings.SplitSeq(meta.LockedFields, "|") {
 			if field = strings.TrimSpace(field); field != "" {

@@ -36,7 +36,7 @@ func TestSnapshotGrowthPreservesReadError(t *testing.T) {
 					t.Fatal(err)
 				}
 				for key, group := range groups {
-					inputs, err := readGroupInputs(lib, key, group, true)
+					inputs, err := readGroupInputs(lib, key, group, true, store.VersionGroupContext{})
 					if err != nil {
 						t.Fatal(err)
 					}

@@ -18,11 +18,29 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// editNFOPath is the only NFO target manual edits may write. Version groups
+// always target the folder-level shared NFO; an old per-member NFO that supplied
+// read-only metadata is never the write target.
 func editNFOPath(m store.Movie) string {
+	if m.VersionGroupKey != "" {
+		return nfo.SharedVersionNFOPath(m.SourcePath)
+	}
 	if p := strings.TrimSpace(m.NFOPath); p != "" {
 		return p
 	}
 	return nfo.SidecarPath(m.SourcePath, len(m.AdditionalParts) > 0)
+}
+
+// movieReadNFOPath is the effective NFO for metadata display: the shared NFO
+// first, then a legacy version NFO read-only fallback.
+func movieReadNFOPath(m store.Movie) string {
+	if p := strings.TrimSpace(m.NFOPath); p != "" {
+		return p
+	}
+	if m.VersionGroupKey != "" && strings.TrimSpace(m.VersionNFOPath) != "" {
+		return m.VersionNFOPath
+	}
+	return editNFOPath(m)
 }
 
 func nfoDigest(path string) (string, error) {
