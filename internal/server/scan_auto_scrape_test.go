@@ -156,7 +156,7 @@ func TestScanDiscoveryScopesCommittedNewMoviesAndRunsSeparately(t *testing.T) {
 		t.Fatalf("auto-scraped source was not indexed: %v", err)
 	}
 	movie, err := app.db.Movie(movieID)
-	if err != nil || movie.Status != "success" || movie.Title != "New title" {
+	if err != nil || movie.Status != "success" || movie.OriginalTitle != "New title" {
 		t.Fatalf("auto-scraped movie status=%+v err=%v", movie, err)
 	}
 	path := "/Users/1/Items?IncludeItemTypes=Movie&Recursive=true&Limit=100&StartIndex=0&SortBy=DateCreated&SortOrder=Descending&Fields=DateCreated&ParentId=" + externalLibraryID(first.ID)
@@ -172,7 +172,7 @@ func TestScanDiscoveryScopesCommittedNewMoviesAndRunsSeparately(t *testing.T) {
 	if err := json.Unmarshal(responseBody, &listing); err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	found = false
 	for _, item := range listing.Items {
 		if item.ID == strconv.FormatInt(movieID, 10) {
 			found = true

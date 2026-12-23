@@ -336,6 +336,19 @@ func TestBatchScrapeRefreshKeepsOtherGroupsAfterFailure(t *testing.T) {
 	if !errors.Is(err, errScrapeIndexRefresh) || !a.scrapeStatus.IndexRefreshFailed || a.scrapeStatus.Success != 2 || strings.Contains(a.scrapeStatus.Error, "CANARY") {
 		t.Fatalf("batch refresh result: %v %+v", err, a.scrapeStatus)
 	}
+	samples := a.scrapeFailureSamples()
+	sampleRecorded := false
+	for _, sample := range samples {
+		if strings.Contains(sample, "CANARY") {
+			t.Fatalf("failure sample leaked SQL error: %q", sample)
+		}
+		if strings.HasPrefix(sample, "索引刷新失败 ") && strings.Contains(sample, "Old") {
+			sampleRecorded = true
+		}
+	}
+	if !sampleRecorded {
+		t.Fatalf("refresh failure sample missing: %q", samples)
+	}
 	for _, tc := range []struct{ dir, number, indexed string }{{media, "ABF-018", "Old"}, {outside, "ABF-019", "ABF-019 Updated"}} {
 		path := filepath.Join(tc.dir, tc.number)
 		saved, err := os.ReadFile(path + ".nfo")

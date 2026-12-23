@@ -324,8 +324,7 @@ func (a *App) executeScrape(cfg scraper.Config, opts scraper.RunOptions) error {
 
 func (a *App) executeScrapeTask(cfg scraper.Config, opts scraper.RunOptions, taskID int64, holdsNFO bool) error {
 	started := time.Now()
-	var writes []scanner.ScrapeWrite
-	var nfoPaths []string
+	refreshFailed := false
 	opts.OnProgress = a.updateScrapeProgress
 	opts.OnItem = func(item scraper.ItemResult) {
 		// OnItem is serialized and delivered even if the item failed after a write.
@@ -333,12 +332,24 @@ func (a *App) executeScrapeTask(cfg scraper.Config, opts scraper.RunOptions, tas
 			a.invalidateImageTag(item.Images...)
 		}
 		if item.NFOPath != "" {
-			nfoPaths = append(nfoPaths, item.NFOPath)
+			a.invalidateNFOStreams(item.NFOPath)
 		}
 		if item.NFOPath != "" || len(item.Images) > 0 {
-			writes = append(writes, scanner.ScrapeWrite{
+			// User cancellation affects the scrape, not already-committed files.
+			// The app context still bounds refresh on shutdown; keep the NFO gate held.
+			groups, refreshErr := scanner.RefreshScrapeWrites(a.rootCtx, a.db, []scanner.ScrapeWrite{{
 				MovieID: item.MovieID, LibraryID: item.LibraryID, SourcePath: item.SourcePath, NFOPath: item.NFOPath,
-			})
+			}})
+			if refreshErr != nil {
+				refreshFailed = true
+				a.scrapeTaskMu.Lock()
+				a.scrapeStatus.IndexRefreshFailed = true
+				a.notifyScrapeLocked()
+				a.scrapeTaskMu.Unlock()
+				a.cache.Clear() // An already-indexed image may have changed on disk without a versioned commit.
+				a.addScrapeFailure("索引刷新失败 " + item.Title)
+				slog.Warn("刮削后定向刷新索引未确认", "movie_id", item.MovieID, "library_id", item.LibraryID, "groups", groups, "error", refreshErr)
+			}
 		}
 		if item.Status != scraper.StatusSuccess || item.Reason != "" {
 			a.addScrapeFailure(displayItem(item))
@@ -350,23 +361,8 @@ func (a *App) executeScrapeTask(cfg scraper.Config, opts scraper.RunOptions, tas
 		}
 		defer a.releaseNFO("scrape")
 		progress, runErr := scraper.New(cfg, a.db).Run(a.scrapeContext(), opts)
-		if len(writes) == 0 {
-			return progress, runErr
-		}
-		a.invalidateNFOStreams(nfoPaths...)
-		// User cancellation affects the scrape, not already-committed files.
-		// The app context still bounds refresh on shutdown; keep the NFO gate held.
-		slog.Info("批量刮削定向刷新索引开始", "items", len(writes))
-		groups, refreshErr := scanner.RefreshScrapeWrites(a.rootCtx, a.db, writes)
-		slog.Info("批量刮削定向刷新索引完成", "groups", groups, "failed", refreshErr != nil)
-		if refreshErr != nil {
-			a.scrapeTaskMu.Lock()
-			a.scrapeStatus.IndexRefreshFailed = true
-			a.notifyScrapeLocked()
-			a.scrapeTaskMu.Unlock()
-			a.cache.Clear() // An already-indexed image may have changed on disk without a versioned commit.
+		if refreshFailed {
 			runErr = errors.Join(runErr, errScrapeIndexRefresh)
-			slog.Warn("刮削后定向刷新索引未确认", "error", refreshErr)
 		}
 		return progress, runErr
 	}()
