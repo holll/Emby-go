@@ -37,8 +37,13 @@ func (s *Store) CommitScrapeRefresh(ctx context.Context, lib Library, updates []
 				return err
 			}
 			if update.MetadataWritten {
-				if status == "manual" {
+				switch status {
+				case "manual":
 					m.Status = status
+				case "pending":
+					// The parsed NFO reached disk, so the row is scraped now.
+					// Image-only refreshes never take this branch.
+					m.Status = "success"
 				}
 				if _, err := upsertMovieTx(tx, m, update.Size, update.Mtime, false); err != nil {
 					return err

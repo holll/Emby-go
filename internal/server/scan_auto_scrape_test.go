@@ -150,4 +150,36 @@ func TestScanDiscoveryScopesCommittedNewMoviesAndRunsSeparately(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || payload["status"] != "success" || payload["task_id"] != float64(result.AutoScrape.TaskID) {
 		t.Fatalf("child task lookup: status=%d payload=%v", resp.StatusCode, payload)
 	}
+	newSource := filepath.Join(firstDir, "ABF-019.strm")
+	movieID, err := app.db.MovieIDByPath(newSource)
+	if err != nil {
+		t.Fatalf("auto-scraped source was not indexed: %v", err)
+	}
+	movie, err := app.db.Movie(movieID)
+	if err != nil || movie.Status != "success" || movie.Title != "New title" {
+		t.Fatalf("auto-scraped movie status=%+v err=%v", movie, err)
+	}
+	path := "/Users/1/Items?IncludeItemTypes=Movie&Recursive=true&Limit=100&StartIndex=0&SortBy=DateCreated&SortOrder=Descending&Fields=DateCreated&ParentId=" + externalLibraryID(first.ID)
+	statusCode, responseBody := embyDo(t, ts, http.MethodGet, path, token, "")
+	if statusCode != http.StatusOK {
+		t.Fatalf("Emby library query status=%d body=%s", statusCode, responseBody)
+	}
+	var listing struct {
+		Items []struct {
+			ID string `json:"Id"`
+		} `json:"Items"`
+	}
+	if err := json.Unmarshal(responseBody, &listing); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range listing.Items {
+		if item.ID == strconv.FormatInt(movieID, 10) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("auto-scraped movie %d missing from Emby library response: %s", movieID, responseBody)
+	}
 }
