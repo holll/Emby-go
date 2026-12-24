@@ -41,6 +41,8 @@ ABF-018/
 - 增量：核对 `.strm`/NFO 摘要与持久指纹，没变化的影片组跳过，不解析 NFO、不重写、不推版本，万级库日常定时扫很快。
 - 全量：重建全部索引；图片被同大小同时间原地替换时增量可能识别不到，这时改改文件时间或跑一次全量。
 - 扫描中失败会保留已成功部分的结果；空库删除需手动确认，不会自动清。重扫失败不要重复整理同一批。
+- **扫描和刮削是两个阶段**：扫描先建立 `.strm` 索引；没有可读 NFO 的条目会保持 `pending`，默认 Emby 列表不会显示。后台点击「开始刮削」（`scrape-start`）后，MetaTube 每成功写入一部影片的 NFO，服务端就立即定向刷新该组索引并把它转为 `success`，无需等待整批任务结束。刮削跳过、失败、NFO 未写入或索引刷新失败的条目不会冒充成功；刷新失败会保留已写入文件，并在进度中报告 `index_refresh_failed`，可之后显式重新扫描恢复。
+- 刮削进度优先通过 `GET /api/admin/scrape/progress/stream`（SSE）实时推送；不支持或中途断线时，后台自动回退到 `GET /api/admin/scrape/progress` JSON 轮询。两个接口都只读，启动/取消仍使用普通 HTTP 请求。`/scrape/progress` 保留是为了脚本、旧客户端和降级路径兼容。
 - 同目录多版本按组原子更新：全量/增量/单条重扫/重建在同一版本组事务内刷新版本；批量刮削定向刷新保留已有版本并失效该路径基线，之后由扫描按当前文件重建。未变化的组不写库；组指纹变化也不保证推进索引版本（只有实际新增/更新/删除才推进）。此前同目录文件曾各自登记为独立影片时，形成/重建版本组会并入无使用痕迹的旧重复行；带收藏/播放进度/播放历史或人工元数据的旧行不删除、不偷换 ID：首次识别若它就是选中的默认则沿用其 ID 与用户数据，其余受保护候选保留为独立影片并在本次扫描 `conflicts` 报告（未变化组不重复报告）；已有组默认文件消失而需重选时，若只能占用另一受保护旧行则整组跳过并报告冲突。冲突保留仅针对该冲突路径，不代表整组旧数据不变。
 
 升级前先停服并自行复制数据库文件及配置、人工 NFO 和图片；正常退出后再复制，回退必须恢复升级前的整套匹配副本，不能仅更换旧二进制。数据库位置以配置里的 `db_path` 为准：相对路径按进程启动目录解析，默认 `emby-go.db`；用 `deploy/install.sh` 装好后就是 `/opt/emby-go/emby-go.db`（service 的 WorkingDirectory），不是 `data/emby.db`。恢复验收至少核对四项：能正常登录、媒体库授权还在、续播位置与收藏还在、扫描后索引正常。数据库含密码与 API 密钥摘要，副本应私密存放。`reindex` 始终全量。
@@ -202,6 +204,16 @@ TLS 由 Nginx/Caddy 终止，本服务不内置 TLS。公网前必设 `setup_cod
   ```
   更早的版本没有固化回归样本，升级前先在测试环境拷一份库跑一遍，别直接上生产。
 
-## 范围与不做
+## 外部代码审查建议
+
+如果请另一模型审查当前架构，建议不要从全仓库泛读开始，而按风险优先级提供以下模块、契约和测试：
+
+1. **扫描与数据身份（最高优先级）**：`internal/scanner/incremental.go`、`internal/scanner/scanner.go`、`internal/store/scan_state.go`、`internal/store/store.go`。审查多根目录联合枚举、版本组稳定 ID、默认源选择、部分成功/不完整扫描的删除边界，以及旧行收藏、进度、历史和手工元数据的保护。
+2. **多根媒体库与数据库迁移**：`internal/store/library_paths.go`、`internal/store/migrations.go`、`internal/store/migration_library_paths.go`、`internal/server/admin.go`。审查路径规范化、父子/符号链接重叠、跨库冲突、更新事务、缓存失效、迁移回填和旧 `libraries.path` 客户端兼容。
+3. **刮削与逐项发布**：`internal/server/scrape.go`、`internal/server/scrape_stream.go`、`internal/scraper/run.go`、`internal/scraper/apply.go`、`internal/scanner/scrape_refresh.go`、`internal/store/scrape_refresh.go`。审查“每部 NFO 成功后立即 `pending → success`”是否与 NFO 真源、取消、部分成功、刷新失败、任务终态和错误脱敏一致。
+4. **Emby 可见性与播放**：`internal/server/library.go`、`internal/server/media.go`、`internal/store/entity_scope.go`。审查授权过滤、`ParentId`、`MediaSources`/`PlaybackInfo`/流选择、版本源 ID 稳定性、派生标签筛选和缓存隔离。
+5. **文件写入与后台交互**：`internal/nfo/path.go`、`internal/server/artwork.go`、`internal/server/sprites.go`、`internal/server/subtitle_marks.go`、`internal/server/web/app.js`。审查共享 NFO/海报写入目标、根目录归属、SSE 断线回退 JSON 轮询、重复提交和进度状态误报。
+
+审查报告请按**正确性、数据丢失风险、兼容性、并发/生命周期、性能、测试缺口**分类，并为每个问题给出 `file:line`、触发路径、影响和最小复现。完整外部契约以 [API-CONTRACT.md](<API-CONTRACT.md>) 为准；项目边界与验证命令见 [AGENTS.md](<AGENTS.md>) 和 [PROJECT-GUIDE.md](<PROJECT-GUIDE.md>)。
 
 仅 `http(s)-strm` 直拉，不做转码/HLS/直播/音乐/通用插件（内置 MetaTube 除外）。源码入口见 [cmd/metatube](<cmd/metatube>)。

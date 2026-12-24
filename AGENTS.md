@@ -48,7 +48,24 @@
 2. 逐条对照：新增的每个 nil 检查/重试/锁/helper，能否说出它防的那件事**怎么发生**？说不出来就是第 1 条违规。
 3. 改动的函数数、新增的抽象层数是否与需求成比例。
 
-## 评审既有代码时
+## 5. 已批准的领域边界
 
-发现既有代码偏离上述规范：指出 `file:line` 与偏离点，说明删除/内联的后果，**由用户决定本轮是否动手**。
-不顺手改写、不为"统一风格"扩大改动面。
+以下约束已经由项目需求和回归测试确认；修改相关代码时先保持它们，不要为了“统一”而削弱：
+
+- **媒体库多根目录**：`libraries.path` 仍是首根目录兼容字段，完整根目录在 `library_paths`；根目录必须是规范化绝对目录，拒绝重复、父子/符号链接重叠、跨库冲突。更新库路径只改配置，不隐式启动扫描；任一根目录不可用或枚举不完整时不得执行缺失清理。
+- **同目录 STRM 多版本**：版本组只认同目录的无标文件、`-C`、`-UC`、`-U` 和 ` - 标签` 白名单形态，不猜并列目录，也不把 `-CD数字` 混入版本组。影片 ID、用户数据、播放历史和手工元数据必须在默认源切换或源替换后保持；源 ID 必须绑定路径，删除源不能把旧 ID 偷换给另一源。
+- **版本派生标签**：C/UC/U 是影片级事实，分别对应 `中文字幕`、`中文无码`、`无码破解`；只从实际存在且可播放的版本派生，不能靠默认源选择或修改共享 NFO/公共海报制造标签。`GET /Tags` 的特殊标签只列实际存在者，并按固定顺序置前。
+- **刮削写入与索引发布**：NFO 是磁盘真源。NFO 写入成功后可逐项刷新索引并将 `pending` 转为 `success`；图片失败、刷新失败、取消和部分成功必须分别表达，不能把“文件已写入”伪装成“索引已确认”。NFO gate、任务互斥、脱敏错误和有界关闭不能绕过。
+- **兼容接口**：根路径和 `/emby` 都必须保持兼容；`MediaSourceId`、`ParentId`、用户授权、缓存维度、状态枚举和错误码以 `API-CONTRACT.md` 与契约测试为准。
+
+## 6. 外部代码审查交接清单
+
+如果交给另一模型（例如 `gpt-6.3-astra`）做审查，优先按以下顺序给它代码、契约和测试，不要求它先通读全仓库：
+
+1. **P0 扫描与身份**：`internal/scanner/incremental.go`、`internal/scanner/scanner.go`、`internal/store/scan_state.go`、`internal/store/store.go`。重点看多根联合 inventory、版本组稳定身份、默认源选择、受保护旧行、部分成功和不完整扫描时的删除边界。
+2. **P0 多根路径与迁移**：`internal/store/library_paths.go`、`internal/store/migrations.go`、`internal/store/migration_library_paths.go`、`internal/server/admin.go`、`internal/server/library.go`。重点看路径规范化/重叠校验、事务原子性、版本与缓存失效、`libraries.path` 兼容性及库封面首根语义。
+3. **P0 刮削发布链路**：`internal/server/scrape.go`、`internal/server/scrape_stream.go`、`internal/scraper/run.go`、`internal/scraper/apply.go`、`internal/scanner/scrape_refresh.go`、`internal/store/scrape_refresh.go`。重点看逐项 `pending→success`、NFO gate、取消、刷新失败继续处理、错误脱敏和任务终态是否一致。
+4. **P0 Emby 可见性与播放**：`internal/server/library.go`、`internal/server/media.go`、`internal/store/entity_scope.go` 及相关缓存。重点看授权过滤、`ParentId`、`MediaSources`/`PlaybackInfo`/流选择、稳定源 ID、版本标签筛选和缓存隔离。
+5. **P1 文件与后台 UI**：`internal/nfo/path.go`、`internal/server/artwork.go`、`internal/server/sprites.go`、`internal/server/subtitle_marks.go`、`internal/server/web/app.js`。重点看共享 NFO/海报写入目标、根目录归属、SSE 断线回退轮询、重复提交和前端状态误报。
+
+审查报告至少应按 **正确性、数据丢失风险、兼容性、并发/生命周期、性能、测试缺口** 分类，并给出 `file:line`、触发路径和最小复现。不要把“可以更抽象”或“理论上更防御”当成缺陷。
