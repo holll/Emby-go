@@ -110,7 +110,7 @@ func TestScheduledSpritesPagedScopeIntervalsAndMetadata(t *testing.T) {
 		opts.Progress(1, 2)
 		return artwork.SpriteResult{Skipped: true}, nil
 	}
-	if err = f.a.runScheduledTask(context.Background(), scheduler.Task{Type: "sprites", Params: map[string]any{"library_id": f.lib}}); err != nil {
+	if err = f.a.runScheduledTask(context.Background(), scheduler.Task{ID: 1, Type: "sprites", Params: map[string]any{"library_id": f.lib}}); err != nil {
 		t.Fatal(err)
 	}
 	s := spriteJoin(t, f.a)
@@ -143,7 +143,7 @@ func TestScheduledSpritesPagedScopeIntervalsAndMetadata(t *testing.T) {
 		visited[m.ID] = true
 		return artwork.SpriteResult{Skipped: true}, nil
 	}
-	if err = f.a.runScheduledTask(context.Background(), scheduler.Task{Type: "sprites", Params: map[string]any{"library_id": 0, "limit": 0}}); err != nil {
+	if err = f.a.runScheduledTask(context.Background(), scheduler.Task{ID: 1, Type: "sprites", Params: map[string]any{"library_id": 0, "limit": 0}}); err != nil {
 		t.Fatal(err)
 	}
 	if s = spriteJoin(t, f.a); s.Total != 204 || s.Done != 204 || len(visited) != 204 {
@@ -158,7 +158,7 @@ func TestScheduledSpritesPagedScopeIntervalsAndMetadata(t *testing.T) {
 		}
 		return artwork.SpriteResult{Changed: true}, nil
 	}
-	if err = f.a.runScheduledTask(context.Background(), scheduler.Task{Type: "sprites", Params: map[string]any{"library_id": f.lib, "limit": 2, "overwrite": true}}); err != nil {
+	if err = f.a.runScheduledTask(context.Background(), scheduler.Task{ID: 1, Type: "sprites", Params: map[string]any{"library_id": f.lib, "limit": 2, "overwrite": true}}); err != nil {
 		t.Fatal(err)
 	}
 	if s = spriteJoin(t, f.a); s.Total != 2 || s.Done != 2 || s.Success != 2 || count != 2 {
@@ -175,13 +175,19 @@ func TestScheduledSpritesSchedulerOutcomesCancelAndSharedGate(t *testing.T) {
 	if !f.a.claimNFO("scrape") {
 		t.Fatal("claim")
 	}
-	if err = f.a.sched.RunNow(row.ID); err != nil {
+	f.a.sprites.run = func(context.Context, *store.Store, artwork.SpriteRequest, artwork.SpriteOptions) (artwork.SpriteResult, error) {
+		return artwork.SpriteResult{Skipped: true}, nil
+	}
+	first := make(chan error, 1)
+	go func(id int64) { first <- f.a.sched.RunNow(id) }(row.ID)
+	waitForNFOQueue(t, f.a, row.ID)
+	f.a.releaseNFO("scrape")
+	if err = <-first; err != nil {
 		t.Fatal(err)
 	}
-	f.a.releaseNFO("scrape")
 	row, _ = f.a.db.ScheduledTask(row.ID)
-	if row.LastStatus != scheduler.StatusSkipped {
-		t.Fatalf("busy result %+v", row)
+	if row.LastStatus != scheduler.StatusSuccess {
+		t.Fatalf("queued result %+v", row)
 	}
 	f.a.sprites.run = func(context.Context, *store.Store, artwork.SpriteRequest, artwork.SpriteOptions) (artwork.SpriteResult, error) {
 		return artwork.SpriteResult{}, errors.New("canary-secret-url")

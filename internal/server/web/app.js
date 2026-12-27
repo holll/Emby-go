@@ -3871,16 +3871,23 @@ async function pageScheduled() {
   // 运行态与停止按钮在两套标记里共用同一组 data-* 锚点，applyScheduledState 不用区分视图。
   const scheduledLayout = localStorage.getItem('emby_scheduled_layout') === 'card' ? 'card' : 'table';
   const typeName = item => esc(types[item.type] || TASK_TYPE_TEXT[item.type] || item.type || '未知任务');
-  const scheduledState = item => `<span data-scheduled-state="${esc(item.id)}">${item.running ? `<span class="badge running">${esc(RUN_STATUS_TEXT.running)}</span>` : runBadge(item.last_status)}</span>
+  const latestTasks = new Map(items.map(item => [String(item.id), item]));
+  const active = item => item.waiting || item.running;
+  const runTitle = item => item.waiting ? '任务正在排队' : item.running ? '任务正在执行' : '立即执行一次';
+  const scheduledBadge = item => item.waiting ? '<span class="badge pending">等待执行</span>' : runBadge(item.running ? 'running' : item.last_status);
+  const scheduledNote = item => item.waiting
+    ? `队列第 ${item.queue_position} 位 · 轮到后自动执行\n当前占用：${item.waiting_for}`
+    : `${fmtTime(item.last_run_at)}${item.last_message ? ' · ' + item.last_message : ''}`;
+  const scheduledState = item => `<span data-scheduled-state="${esc(item.id)}">${scheduledBadge(item)}</span>
               <small class="hint mono" data-scheduled-elapsed="${esc(item.id)}"${item.running && item.started_at ? ` data-started="${esc(item.started_at)}"` : ' hidden'}></small>
-              <small class="hint" style="margin:2px 0 0;display:block" data-scheduled-last="${esc(item.id)}">${esc(fmtTime(item.last_run_at))}${item.last_message ? ' · ' + esc(item.last_message) : ''}</small>`;
-  const scheduledToggle = item => `<label class="switch"><input type="checkbox" role="switch" data-role="toggle" data-id="${esc(item.id)}" aria-label="启用计划任务：${esc(item.name || types[item.type] || TASK_TYPE_TEXT[item.type] || item.type || '未知任务')}"${item.enabled ? ' checked' : ''}></label>`;
+              <small class="hint" style="margin:2px 0 0;display:block" data-scheduled-last="${esc(item.id)}">${esc(scheduledNote(item))}</small>`;
+  const scheduledToggle = item => `<label class="switch"><input type="checkbox" role="switch" data-role="toggle" data-id="${esc(item.id)}" aria-label="启用计划任务：${esc(item.name || types[item.type] || TASK_TYPE_TEXT[item.type] || item.type || '未知任务')}"${item.enabled ? ' checked' : ''}${item.waiting ? ' disabled' : ''}></label>`;
   const scheduledActions = item => `<div class="row-actions">
-              <button class="btn btn-sm" data-role="run" data-id="${esc(item.id)}" title="${item.running ? '任务正在执行' : '立即执行一次'}"${item.running ? ' disabled' : ''}>${icon('play')}<span>执行</span></button>
+              <button class="btn btn-sm" data-role="run" data-id="${esc(item.id)}" title="${runTitle(item)}"${active(item) ? ' disabled' : ''}>${icon('play')}<span>执行</span></button>
               <button class="btn btn-sm" data-role="stop" data-id="${esc(item.id)}" title="${scheduledStopSupported(item) ? '停止本次执行' : '该任务类型不支持中途停止'}"${item.running && scheduledStopSupported(item) ? '' : ' hidden'}>${icon('x')}<span>停止</span></button>
               <details class="scheduled-actions-more disclosure"><summary data-scheduled-manage="${esc(item.id)}" aria-label="管理任务：${esc(item.name)}">管理</summary>
-                <div class="row-actions"><button class="btn btn-sm" data-role="edit" data-id="${esc(item.id)}">编辑</button>
-                <button class="btn btn-sm btn-danger" data-role="del" data-id="${esc(item.id)}">删除</button></div>
+                <div class="row-actions"><button class="btn btn-sm" data-role="edit" data-id="${esc(item.id)}"${item.waiting ? ' disabled' : ''}>编辑</button>
+                <button class="btn btn-sm btn-danger" data-role="del" data-id="${esc(item.id)}"${item.waiting ? ' disabled' : ''}>删除</button></div>
               </details>
             </div>`;
   const scheduledRow = item => `<tr>
@@ -3888,7 +3895,7 @@ async function pageScheduled() {
             <td data-label="类型"><span class="protocol">${typeName(item)}</span></td>
             <td data-label="表达式" class="mono">${esc(item.cron)}</td>
             <td data-label="下次执行" class="mono">${esc(item.enabled ? fmtTime(item.next_run) : '已禁用')}</td>
-            <td data-label="上次结果" data-scheduled-result="${esc(item.id)}">${scheduledState(item)}</td>
+            <td data-label="执行状态" data-scheduled-result="${esc(item.id)}">${scheduledState(item)}</td>
             <td data-label="启用">${scheduledToggle(item)}</td>
             <td data-label="操作">${scheduledActions(item)}</td>
           </tr>`;
@@ -3902,7 +3909,7 @@ async function pageScheduled() {
     ? `<div class="sched-cards">${items.map(scheduledCard).join('')}</div>`
     : `<div class="table-wrap scheduled-table" tabindex="0" role="region" aria-label="已配置任务"><table>
           <caption class="sr-only">已配置任务</caption>
-          <thead><tr><th scope="col">名称</th><th scope="col">类型</th><th scope="col">表达式</th><th scope="col">下次执行</th><th scope="col">上次结果</th><th scope="col">启用</th><th scope="col" style="text-align:right">操作</th></tr></thead>
+          <thead><tr><th scope="col">名称</th><th scope="col">类型</th><th scope="col">表达式</th><th scope="col">下次执行</th><th scope="col">执行状态</th><th scope="col">启用</th><th scope="col" style="text-align:right">操作</th></tr></thead>
           <tbody>${items.map(scheduledRow).join('')}</tbody>
         </table></div>`;
   content.innerHTML = `
@@ -3921,8 +3928,10 @@ async function pageScheduled() {
         <h2>${editing ? '编辑计划任务' : '新建计划任务'}</h2>
         ${editing ? '<div class="panel-actions"><button id="sched-cancel" class="btn btn-sm">取消编辑</button></div>' : ''}
       </div>
-      <p class="hint" style="margin:0 0 14px">启用后到点自动执行；也可取消“保存后参与调度”，仅保存配置后点击“执行”手动运行。新建独立翻译默认不启用自动调度。同一任务上一轮未结束时跳过本次并记录。</p>
-      <form id="sched-form" class="field-grid">
+      <p class="hint" style="margin:0 0 14px">启用后到点自动执行；也可取消“保存后参与调度”，仅保存配置后点击“执行”手动运行。新建独立翻译默认不启用自动调度。同一任务排队或运行期间不会重复执行。</p>
+      <form id="sched-form">
+        <p class="hint" id="sched-edit-note"${editing?.waiting ? '' : ' hidden'}>任务正在排队，暂时不能修改配置。</p>
+        <fieldset class="field-grid"${editing?.waiting ? ' disabled' : ''}>
         <div class="field"><label for="s-name">名称 *</label>
           <input id="s-name" placeholder="如 夜间扫库" required value="${esc(editing ? editing.name : '')}"></div>
         <div class="field"><label for="s-type">任务类型 *</label>
@@ -3962,7 +3971,7 @@ async function pageScheduled() {
           <p id="sched-conflict" role="alert" hidden></p>
           <button id="sched-submit" class="btn btn-accent" type="submit"${paramsReadable && (!editing || editing.config_etag) ? '' : ' disabled'}>${icon('plus')}<span>${editing ? '保存修改' : '新建任务'}</span></button>
         </div>
-      </form>
+      </fieldset></form>
     </div></details>
 
     <p id="scheduled-observation" role="status" aria-live="polite"></p>`;
@@ -4141,7 +4150,7 @@ async function pageScheduled() {
         catch (e) { failure = e; }
         if (gen !== pageGen || render !== scheduledRender || token !== identity || localStorage.getItem('emby_token') !== identity) return;
         const restoreFocus = focused && (document.activeElement === document.body || document.activeElement === el);
-        el.disabled = false; el.removeAttribute('aria-busy');
+        el.disabled = !!latestTasks.get(id)?.waiting; el.removeAttribute('aria-busy');
         if (failure) { toast(failure.message, 'error'); if (editing) el.checked = !el.checked; }
         else toast(editing ? '状态已更新，当前编辑输入保持；时间信息请保存或取消编辑后刷新' : '状态已更新');
         if (!editing) {
@@ -4155,7 +4164,7 @@ async function pageScheduled() {
       const release = () => {
         if (held()) return;
         scheduledRunHolds.delete(holdKey);
-        if (el.isConnected) el.disabled = false;
+        if (el.isConnected) el.disabled = !!active(latestTasks.get(id));
       };
       if (held()) {
         el.disabled = true;
@@ -4168,7 +4177,7 @@ async function pageScheduled() {
       }
       el.addEventListener('click', async () => {
         if (el.disabled || held()) return;
-        const task = items.find(item => String(item.id) === String(id));
+        const task = latestTasks.get(id);
         if (task?.type === 'translate') {
           let p;
           try {
@@ -4209,7 +4218,15 @@ async function pageScheduled() {
               const latest = await api('/scheduled', { signal: controller.signal });
               if (!current()) return;
               const result = latest.items?.find(item => String(item.id) === String(id));
-              if (result) { applyScheduledState(result); if (result.running) startRunningWatch(); }
+              if (result) {
+                applyScheduledState(result);
+                if (active(result)) {
+                  status.textContent = '执行请求已接受，列表将自动更新。';
+                  stop();
+                  startRunningWatch();
+                  return;
+                }
+              }
             } catch (error) {
               if (!current()) return;
               status.textContent = `请求已接受；观察读取失败：${error.message}。不是执行失败，可手动刷新记录。`;
@@ -4231,7 +4248,7 @@ async function pageScheduled() {
             if (status) status.textContent = e.status >= 400 && e.status < 500 ? '执行请求未被接受，请核对错误后重试。' : '执行请求结果未知；不会自动重发。请刷新记录核对，30 秒内禁止重复触发。';
           }
         }
-        finally { if (!held()) el.disabled = false; }
+        finally { release(); }
       });
     } else if (role === 'edit') {
       el.addEventListener('click', () => { scheduledFocus = '#s-name'; scheduledEditId = Number(id); refreshPage(pageScheduled, gen); });
@@ -4257,8 +4274,9 @@ async function pageScheduled() {
       });
     } else if (role === 'stop') {
       el.addEventListener('click', async () => {
-        const target = items.find(item => String(item.id) === String(id));
-        const endpoint = target && SCHEDULED_STOP[target.type];
+        const target = latestTasks.get(id);
+        if (!target.running) return;
+        const endpoint = SCHEDULED_STOP[target.type];
         if (!endpoint) { toast('该任务类型不支持中途停止', 'error'); return; }
         if (!confirm(`停止正在执行的计划任务「${target.name}」？已完成的部分会保留，未开始的条目会被取消。`)) return;
         el.disabled = true;
@@ -4271,20 +4289,30 @@ async function pageScheduled() {
     }
   });
 
-  // 运行态同步：列表里只要有任务在跑就每 5 秒对一次后端真实状态，「已运行」
-  // 每秒走一次；离开页面或重渲染后由 currentRun() 自停，不额外占用定时器。
+  // 等待和运行期间每 5 秒同步列表，只有已启动的任务显示「已运行」。
+  // 离开页面或重渲染后由 currentRun() 自停。
   const applyScheduledState = item => {
+    const id = String(item.id);
+    latestTasks.set(id, item);
     const state = document.querySelector(`[data-scheduled-state="${item.id}"]`);
-    if (state) state.innerHTML = item.running ? `<span class="badge running">${esc(RUN_STATUS_TEXT.running)}</span>` : runBadge(item.last_status);
+    if (state) state.innerHTML = scheduledBadge(item);
     const elapsed = document.querySelector(`[data-scheduled-elapsed="${item.id}"]`);
     if (elapsed) {
       if (item.running && item.started_at) { elapsed.dataset.started = item.started_at; elapsed.hidden = false; }
       else { elapsed.hidden = true; delete elapsed.dataset.started; elapsed.textContent = ''; }
     }
     const last = document.querySelector(`[data-scheduled-last="${item.id}"]`);
-    if (last) last.textContent = `${fmtTime(item.last_run_at)}${item.last_message ? ' · ' + item.last_message : ''}`;
+    if (last) last.textContent = scheduledNote(item);
     const run = document.querySelector(`[data-role="run"][data-id="${item.id}"]`);
-    if (run) { run.disabled = !!item.running; run.title = item.running ? '任务正在执行' : '立即执行一次'; }
+    if (run) {
+      run.disabled = !!active(item) || scheduledRunHolds.get(`${identity}:${id}`) > Date.now();
+      run.title = runTitle(item);
+    }
+    document.querySelectorAll(`[data-id="${id}"]:is([data-role="edit"], [data-role="del"], [data-role="toggle"]):not([aria-busy])`).forEach(el => { el.disabled = !!item.waiting; });
+    if (editing?.id === item.id) {
+      document.querySelector('#sched-form fieldset').disabled = !!item.waiting;
+      document.querySelector('#sched-edit-note').hidden = !item.waiting;
+    }
     const stop = document.querySelector(`[data-role="stop"][data-id="${item.id}"]`);
     if (stop) stop.hidden = !(item.running && scheduledStopSupported(item));
   };
@@ -4294,21 +4322,22 @@ async function pageScheduled() {
     clearInterval(scheduledRunningTimer); scheduledRunningTimer = null;
     if (!currentRun()) return;
     let ticks = 0;
-    scheduledRunningTimer = setInterval(async () => {
+    const watch = setInterval(async () => {
       if (!currentRun()) { clearInterval(scheduledRunningTimer); scheduledRunningTimer = null; return; }
       tickElapsed();
       if (ticks++ % 5) return;
       let latest;
       try { latest = await api('/scheduled'); } catch { return; }
-      if (!currentRun()) { clearInterval(scheduledRunningTimer); scheduledRunningTimer = null; return; }
+      if (!currentRun() || watch !== scheduledRunningTimer) return;
       const rows = latest.items || [];
       rows.forEach(applyScheduledState);
       tickElapsed();
-      if (!rows.some(item => item.running)) { clearInterval(scheduledRunningTimer); scheduledRunningTimer = null; }
+      if (!rows.some(active)) { clearInterval(scheduledRunningTimer); scheduledRunningTimer = null; }
     }, 1000);
+    scheduledRunningTimer = watch;
   }
   tickElapsed();
-  if (items.some(item => item.running)) startRunningWatch();
+  if (items.some(active)) startRunningWatch();
 }
 
 /* ---------------------------------------------------------------- 运行日志 */

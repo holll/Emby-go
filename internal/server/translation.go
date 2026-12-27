@@ -247,15 +247,14 @@ func (a *App) walkTranslation(ctx context.Context, req translationRequest, visit
 	}
 }
 
-// beginTranslation claims both gates before the handler can return 202. No
-// goroutine waits for the shared NFO lane and scheduled/manual starts share it.
-func (a *App) beginTranslation(total int) (context.Context, int64, error) {
+// HTTP starts claim both gates before returning 202; scheduled starts redeem their reservation.
+func (a *App) beginTranslation(total int, scheduledID int64) (context.Context, int64, error) {
 	a.translation.mu.Lock()
 	defer a.translation.mu.Unlock()
 	if err := a.rootCtx.Err(); err != nil {
 		return nil, 0, err
 	}
-	if a.translation.status.Running || !a.claimNFO("translate") {
+	if a.translation.status.Running || !a.claimNFOFor("translate", scheduledID) {
 		return nil, 0, errTranslationBusy
 	}
 	ctx, cancel := context.WithCancel(a.rootCtx)
@@ -401,7 +400,7 @@ func (a *App) adminTranslationRun(c *gin.Context) {
 	if !ok {
 		return
 	}
-	ctx, taskID, err := a.beginTranslation(total)
+	ctx, taskID, err := a.beginTranslation(total, 0)
 	if err != nil {
 		release()
 		translationAPIError(c, err)
@@ -498,7 +497,7 @@ func (a *App) runScheduledTranslation(task scheduler.Task) error {
 		slog.Warn("计划任务翻译未执行", "task", task.Name, "scope", scope, "error", err)
 		return err
 	}
-	ctx, taskID, err := a.beginTranslation(total)
+	ctx, taskID, err := a.beginTranslation(total, task.ID)
 	if errors.Is(err, errTranslationBusy) {
 		slog.Info("计划任务翻译跳过", "task", task.Name, "scope", scope,
 			"reason", "翻译或其它 NFO 写入任务正在进行")

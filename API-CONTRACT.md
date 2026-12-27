@@ -334,6 +334,12 @@
 - 留存：摘要最多 500 条，超出按 id 淘汰最旧；启动时 `queued`/`running` 标为 `interrupted`（`error` 说明进程重启），任务 id 从摘要最大 id 继续递增，避免重启后 id 重叠。
 - 幂等：`Idempotency-Key` 的窗口与重放行为不变；重放仍返回原任务 id，不新建执行。
 
+### 4.12.1 计划任务等待队列
+
+- 定时触发和 `POST /api/admin/scheduled/:id/run` 共用执行路径。`scan`、`reindex`、`probe`、`scrape`、`scrape_avatars`、`translate`、`sprites` 在 NFO 通道繁忙时按入队顺序等待，轮到后再读取处理范围。扫库直接交接给自动刮削时，等刮削释放后才继续。每个计划 ID 同时最多有一轮等待或执行；独立封面任务和各业务的手动入口不加入此队列。
+- `GET /api/admin/scheduled` 的等待项返回 `waiting: true`、从 1 开始的 `queue_position` 和 `waiting_for`（当前占用者，有进度时如 `扫库（12 / 45）`），不返回 `running`、`started_at`。获得执行权后显示运行状态，运行时长不含排队时间。这些字段不参与 `config_etag`，不是新的持久化结果状态。
+- `/run` 的 202 只表示接受请求。已经排队的计划再次执行、修改、切换启用或删除返回 409。等待项不支持通过业务取消接口停止，关停时退出等待，重启不恢复、不补跑。
+
 ### 4.13 诊断证据（N-03）
 
 - `GET /api/admin/diagnostics`：只读聚合，不触发 ffprobe、不访问外部服务、不修改任何状态。字段：

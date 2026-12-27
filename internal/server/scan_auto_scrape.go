@@ -49,7 +49,7 @@ func (a *App) prepareScanDiscovery(scanTaskID int64, added map[int64][]int64, co
 		result.Error = "服务关停中，未启动自动刮削"
 		return result, nil
 	}
-	if err := a.beginScrapeForScan("scan_discovery", len(ids), scanTaskID); err != nil {
+	if err := a.beginScrapeFor("scan_discovery", len(ids), scanTaskID, 0); err != nil {
 		workerDone()
 		result.Status = "busy"
 		result.Error = "刮削任务或服务关停中，未启动自动刮削"
@@ -68,7 +68,7 @@ func (a *App) prepareScanDiscovery(scanTaskID int64, added map[int64][]int64, co
 				OnlyMissing: true,
 				MovieIDs:    ids,
 				Overwrite:   false,
-			}, taskID, true)
+			}, taskID)
 		}()
 	}
 }

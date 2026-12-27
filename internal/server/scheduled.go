@@ -47,19 +47,28 @@ type scheduledView struct {
 	ConfigETag string `json:"config_etag"`
 	// Running/StartedAt 是运行期视图，管理端据此显示「执行中」与已运行时长；
 	// 停止动作复用各领域既有的取消端点（见 web/app.js SCHEDULED_STOP）。
-	Running   bool   `json:"running,omitempty"`
-	StartedAt string `json:"started_at,omitempty"`
+	Running       bool   `json:"running,omitempty"`
+	StartedAt     string `json:"started_at,omitempty"`
+	Waiting       bool   `json:"waiting,omitempty"`
+	WaitingFor    string `json:"waiting_for,omitempty"`
+	QueuePosition int    `json:"queue_position,omitempty"`
 }
 
 // —— 执行器：把调度器回调接到具体的服务动作上 ——
 
-// runScheduledTask 执行一条计划任务。返回 scheduler.ErrBusy 表示同类任务未结束、本次跳过。
+// 封面使用独立任务槽；其余计划在读取本轮媒体范围前按顺序取得 NFO 通道。
 func (a *App) runScheduledTask(ctx context.Context, task scheduler.Task) error {
+	if task.Type == "cover_library" || task.Type == "cover_collection" {
+		return a.runScheduledCover(task)
+	}
+	w, err := a.waitScheduledNFO(ctx, task)
+	if err != nil {
+		return err
+	}
+	defer a.leaveScheduledNFO(w)
 	switch task.Type {
 	case "sprites":
 		return a.runScheduledSprites(ctx, task)
-	case "cover_library", "cover_collection":
-		return a.runScheduledCover(task)
 	case "scan", "reindex":
 		return a.runScheduledScan(task)
 	case "probe":
@@ -186,7 +195,7 @@ func (a *App) runScheduledScan(task scheduler.Task) error {
 	slog.Info("计划任务扫描开始", "task", task.Name, "type", task.Type, "scope", scope,
 		"mode", string(mode), "incremental_marker", marker.Path != "")
 	taskID := a.startTask(task.Type)
-	result, err := a.scanLibrariesWithDiscovery(libraryID, taskID, mode, false, task.Type == "scan", marker)
+	result, err := a.scanLibrariesWithDiscovery(libraryID, taskID, mode, false, task.Type == "scan", task.ID, marker)
 	if errors.Is(err, errScanBusy) {
 		a.finishTaskBusy(taskID, err.Error())
 		slog.Info("计划任务扫描跳过", "task", task.Name, "type", task.Type, "scope", scope,
@@ -245,7 +254,7 @@ func (a *App) runScheduledProbe(task scheduler.Task) error {
 			"status", statusOrAll(status), "movies", plan.movies)
 		return nil
 	}
-	if err := a.beginProbe(len(plan.targets)); err != nil {
+	if err := a.beginProbeFor(len(plan.targets), task.ID); err != nil {
 		if errors.Is(err, errServerShuttingDown) {
 			return context.Canceled
 		}
@@ -494,6 +503,7 @@ func (a *App) adminScheduledTasks(c *gin.Context) {
 		apiError(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+	positions, owner := a.scheduledQueueSnapshot()
 	running := a.sched.Running()
 	items := make([]scheduledView, 0, len(tasks))
 	for _, task := range tasks {
@@ -501,7 +511,9 @@ func (a *App) adminScheduledTasks(c *gin.Context) {
 		if next := a.sched.Next(task.ID); !next.IsZero() {
 			view.NextRun = next.Format(time.RFC3339)
 		}
-		if started, ok := running[task.ID]; ok {
+		if pos := positions[task.ID]; pos != 0 {
+			view.Waiting, view.WaitingFor, view.QueuePosition = true, owner, pos
+		} else if started, ok := running[task.ID]; ok {
 			view.Running = true
 			view.StartedAt = started.UTC().Format(time.RFC3339)
 		}
@@ -601,6 +613,9 @@ func (a *App) adminUpdateScheduledTask(c *gin.Context) {
 	if !a.admitAdminOperation(c) {
 		return
 	}
+	if a.rejectQueuedChange(c, id) {
+		return
+	}
 	task.ID = id
 	var updated store.ScheduledTask
 	if values, conditional := c.Request.Header["If-Match"]; conditional {
@@ -650,6 +665,9 @@ func (a *App) adminToggleScheduledTask(c *gin.Context) {
 		apiError(c, http.StatusNotFound, "not found")
 		return
 	}
+	if a.rejectQueuedChange(c, id) {
+		return
+	}
 	current, err := a.db.ScheduledTask(id)
 	if err != nil {
 		apiError(c, http.StatusNotFound, "task not found")
@@ -675,6 +693,9 @@ func (a *App) adminDeleteScheduledTask(c *gin.Context) {
 		apiError(c, http.StatusNotFound, "not found")
 		return
 	}
+	if a.rejectQueuedChange(c, id) {
+		return
+	}
 	if err := a.db.DeleteScheduledTask(id); err != nil {
 		if store.NotFound(err) {
 			apiError(c, http.StatusNotFound, "task not found")
@@ -693,6 +714,9 @@ func (a *App) adminRunScheduledTask(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
 		apiError(c, http.StatusNotFound, "not found")
+		return
+	}
+	if a.rejectQueuedChange(c, id) {
 		return
 	}
 	if _, err := a.db.ScheduledTask(id); err != nil {
@@ -747,7 +771,7 @@ func (a *App) reloadScheduled() {
 // —— 计划任务里的刮削类型（需求 5i）——
 
 // runScheduledScrape 定时批量刮削：同步执行，调度器据此判定重叠。
-// 与手动批量走同一条路径，因此同样「全部结束后整库扫一次」。
+// 与手动批量共用逐片索引刷新路径。
 func (a *App) runScheduledScrape(task scheduler.Task) error {
 	scope := scheduledScope(task.Params)
 	cfg := a.scrapeConfig()
@@ -768,7 +792,7 @@ func (a *App) runScheduledScrape(task scheduler.Task) error {
 	libraryID := paramInt64(task.Params, "library_id")
 	limit := int(paramInt64(task.Params, "limit"))
 
-	if owner := a.nfoBusyOwner(); owner != "" {
+	if owner := a.nfoBusyOwnerFor(task.ID); owner != "" {
 		slog.Info("计划任务刮削跳过", "task", task.Name, "scope", scope,
 			"reason", owner+" 正在占用 NFO 写入通道")
 		return scheduledBusy(owner + " 正在占用 NFO 写入通道")
@@ -784,7 +808,7 @@ func (a *App) runScheduledScrape(task scheduler.Task) error {
 			"library_id", libraryID, "only_missing", onlyMissing)
 		return nil
 	}
-	if err := a.beginScrape("scrape", total); err != nil {
+	if err := a.beginScrapeFor("scrape", total, 0, task.ID); err != nil {
 		if errors.Is(err, errServerShuttingDown) {
 			return context.Canceled
 		}
@@ -794,7 +818,6 @@ func (a *App) runScheduledScrape(task scheduler.Task) error {
 	}
 	slog.Info("计划任务刮削启动", "task", task.Name, "scope", scope, "total", total,
 		"library_id", libraryID, "limit", limit, "only_missing", onlyMissing, "overwrite", overwrite)
-	// NFO 通道由 executeScrape 在自己的栈里 claim + defer release。
 	return a.executeScrape(cfg, scraper.RunOptions{
 		LibraryID: libraryID, OnlyMissing: onlyMissing, Limit: limit, Overwrite: overwrite,
 	})
@@ -811,7 +834,7 @@ func (a *App) runScheduledScrapeAvatars(task scheduler.Task) error {
 	libraryID := paramInt64(task.Params, "library_id")
 	limit := int(paramInt64(task.Params, "limit"))
 
-	if owner := a.nfoBusyOwner(); owner != "" {
+	if owner := a.nfoBusyOwnerFor(task.ID); owner != "" {
 		slog.Info("计划任务头像补全跳过", "task", task.Name, "scope", scope,
 			"reason", owner+" 正在占用 NFO 写入通道")
 		return scheduledBusy(owner + " 正在占用 NFO 写入通道")
@@ -827,7 +850,7 @@ func (a *App) runScheduledScrapeAvatars(task scheduler.Task) error {
 			"library_id", libraryID, "limit", limit)
 		return nil
 	}
-	if err := a.beginScrape("scrape_avatars", len(names)); err != nil {
+	if err := a.beginScrapeFor("scrape_avatars", len(names), 0, task.ID); err != nil {
 		if errors.Is(err, errServerShuttingDown) {
 			return context.Canceled
 		}
@@ -837,6 +860,5 @@ func (a *App) runScheduledScrapeAvatars(task scheduler.Task) error {
 	}
 	slog.Info("计划任务头像补全启动", "task", task.Name, "scope", scope, "actors", len(names),
 		"library_id", libraryID, "limit", limit)
-	// NFO 通道由 executeScrapeAvatars 在自己的栈里 claim + defer release。
 	return a.executeScrapeAvatars(cfg, libraryID, limit)
 }

@@ -64,8 +64,18 @@ var errScrapeIndexRefresh = errors.New("刮削文件已保存，但索引刷新�
 // <actor><thumb>（真源），与影片刮削的「读全文 → 改局部 → 原子写」是同一个文件，
 // 并发会互相覆盖。这里按「NFO 写入必须串行」这条更根本的约束处理。
 func (a *App) claimNFO(kind string) bool {
+	return a.claimNFOFor(kind, 0)
+}
+
+func (a *App) claimNFOFor(kind string, scheduledID int64) bool {
 	a.nfoGate.Lock()
 	defer a.nfoGate.Unlock()
+	if a.nfoTurn != nil {
+		if scheduledID != a.nfoTurn.id || scheduledID == 0 {
+			return false
+		}
+		a.nfoTurn = nil
+	}
 	if a.nfoOwner != "" && (a.nfoOwner != kind || kind == "scrape" || kind == "edit" || kind == "artwork" || kind == "sprites" || kind == "subtitle_marks") {
 		return false
 	}
@@ -88,13 +98,28 @@ func (a *App) releaseNFO(kind string) {
 	}
 	if a.nfoRefs == 0 {
 		a.nfoOwner = ""
+		a.grantNextNFOLocked()
 	}
 }
 
 // nfoBusyOwner 返回当前占用者的中文描述，供冲突提示。
 func (a *App) nfoBusyOwner() string {
+	return a.nfoBusyOwnerFor(0)
+}
+
+func (a *App) nfoBusyOwnerFor(scheduledID int64) string {
 	a.nfoGate.Lock()
 	defer a.nfoGate.Unlock()
+	if a.nfoTurn != nil && scheduledID != 0 && a.nfoTurn.id == scheduledID {
+		return ""
+	}
+	return a.nfoOwnerLabelLocked()
+}
+
+func (a *App) nfoOwnerLabelLocked() string {
+	if a.nfoTurn != nil {
+		return scheduledTypes[a.nfoTurn.kind] + "准备中"
+	}
 	switch a.nfoOwner {
 	case "scan":
 		return "扫库"
@@ -124,10 +149,10 @@ func (a *App) nfoBusyOwner() string {
 // 关停窗口内返回 errServerShuttingDown：rootCtx 门在已持有的 scrapeTaskMu 内判断，
 // 保证「不会被 workerWG.Wait 覆盖的登记」发生在 Wait 之前。
 func (a *App) beginScrape(kind string, total int) error {
-	return a.beginScrapeForScan(kind, total, 0)
+	return a.beginScrapeFor(kind, total, 0, 0)
 }
 
-func (a *App) beginScrapeForScan(kind string, total int, scanTaskID int64) error {
+func (a *App) beginScrapeFor(kind string, total int, scanTaskID, scheduledID int64) error {
 	a.scrapeTaskMu.Lock()
 	defer a.scrapeTaskMu.Unlock()
 	if a.rootCtx.Err() != nil {
@@ -142,6 +167,8 @@ func (a *App) beginScrapeForScan(kind string, total int, scanTaskID int64) error
 		a.nfoGate.Lock()
 		a.nfoOwner = "scrape"
 		a.nfoGate.Unlock()
+	} else if !a.claimNFOFor(kind, scheduledID) {
+		return errScrapeBusy
 	}
 	ctx, cancel := context.WithCancel(a.rootCtx)
 	a.scrapeCtx, a.scrapeCancel = ctx, cancel
@@ -173,6 +200,13 @@ func (a *App) addScrapeFailure(sample string) {
 func (a *App) endScrape(err error) {
 	a.scrapeTaskMu.Lock()
 	status := &a.scrapeStatus
+	if status.Running {
+		kind := status.Kind
+		if kind == "scan_discovery" {
+			kind = "scrape"
+		}
+		a.releaseNFO(kind)
+	}
 	status.Running = false
 	status.Current = ""
 	status.FinishedAt = time.Now().UTC().Format(time.RFC3339)
@@ -301,7 +335,7 @@ func (a *App) adminScrapeRun(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"total": 0, "message": "没有符合条件的影片"})
 		return
 	}
-	if err := a.startScrapeTask("scrape", total); err != nil {
+	if err := a.beginScrape("scrape", total); err != nil {
 		workerGateAPIError(c, err, http.StatusConflict)
 		return
 	}
@@ -319,10 +353,11 @@ func (a *App) adminScrapeRun(c *gin.Context) {
 // executeScrape 同步跑完一批刮削并完成全部收尾（调用方负责起 goroutine）。
 // 同步形态是为了让计划任务能据此判定重叠与成败。
 func (a *App) executeScrape(cfg scraper.Config, opts scraper.RunOptions) error {
-	return a.executeScrapeTask(cfg, opts, a.startTask("scrape"), false)
+	return a.executeScrapeTask(cfg, opts, a.startTask("scrape"))
 }
 
-func (a *App) executeScrapeTask(cfg scraper.Config, opts scraper.RunOptions, taskID int64, holdsNFO bool) error {
+func (a *App) executeScrapeTask(cfg scraper.Config, opts scraper.RunOptions, taskID int64) (err error) {
+	defer func() { a.endScrape(err) }()
 	started := time.Now()
 	refreshFailed := false
 	opts.OnProgress = a.updateScrapeProgress
@@ -355,22 +390,14 @@ func (a *App) executeScrapeTask(cfg scraper.Config, opts scraper.RunOptions, tas
 			a.addScrapeFailure(displayItem(item))
 		}
 	}
-	progress, err := func() (scraper.Progress, error) {
-		if !holdsNFO && !a.claimNFO("scrape") {
-			return scraper.Progress{}, errScrapeBusy
-		}
-		defer a.releaseNFO("scrape")
-		progress, runErr := scraper.New(cfg, a.db).Run(a.scrapeContext(), opts)
-		if refreshFailed {
-			runErr = errors.Join(runErr, errScrapeIndexRefresh)
-		}
-		return progress, runErr
-	}()
+	progress, err := scraper.New(cfg, a.db).Run(a.scrapeContext(), opts)
+	if refreshFailed {
+		err = errors.Join(err, errScrapeIndexRefresh)
+	}
 	if len(opts.MovieIDs) > 0 && progress.Failed > 0 && err == nil {
 		err = fmt.Errorf("自动刮削部分影片失败：%d/%d", progress.Failed, progress.Total)
 	}
 	a.finishTask(taskID, err)
-	a.endScrape(err)
 	// 结束日志必须自解释：作用域 + 成败计数 + 耗时 + 失败首因。
 	// 用户反馈「只有已开始/已结束」，根因就是这条只有计数、没有范围与样例首因。
 	fields := []any{"task_id", taskID, "scope", scrapeScope(opts),
@@ -448,7 +475,7 @@ func (a *App) adminScrapeAvatars(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"total": 0, "message": "没有缺头像的演员（头像任务只补缺失，是幂等的）"})
 		return
 	}
-	if err := a.startScrapeTask("scrape_avatars", len(names)); err != nil {
+	if err := a.beginScrape("scrape_avatars", len(names)); err != nil {
 		workerGateAPIError(c, err, http.StatusConflict)
 		return
 	}
@@ -462,24 +489,17 @@ func (a *App) adminScrapeAvatars(c *gin.Context) {
 }
 
 // executeScrapeAvatars 同步跑完头像任务并收尾（与影片刮削同样的同步形态）。
-func (a *App) executeScrapeAvatars(cfg scraper.Config, libraryID int64, limit int) error {
+func (a *App) executeScrapeAvatars(cfg scraper.Config, libraryID int64, limit int) (err error) {
+	defer func() { a.endScrape(err) }()
 	started := time.Now()
 	scope := fmt.Sprintf("library_id=%d limit=%d", libraryID, limit)
 	taskID := a.startTask("scrape_avatars")
-	// claim/release 成对放在本函数内（与 executeScrape 同一理由）：goroutine
-	// 起不来时不会把 nfoOwner 永久留在 "scrape_avatars"。
-	progress, err := func() (scraper.Progress, error) {
-		if !a.claimNFO("scrape_avatars") {
-			return scraper.Progress{}, errScrapeBusy
-		}
-		defer a.releaseNFO("scrape_avatars")
-		return scraper.New(cfg, a.db).RunAvatars(a.scrapeContext(), libraryID, limit,
-			a.updateScrapeProgress, func(result scraper.AvatarResult) {
-				if result.Status != scraper.StatusSuccess {
-					a.addScrapeFailure("演员 " + result.Actor + "：" + result.Reason)
-				}
-			})
-	}()
+	progress, err := scraper.New(cfg, a.db).RunAvatars(a.scrapeContext(), libraryID, limit,
+		a.updateScrapeProgress, func(result scraper.AvatarResult) {
+			if result.Status != scraper.StatusSuccess {
+				a.addScrapeFailure("演员 " + result.Actor + "：" + result.Reason)
+			}
+		})
 	elapsed := time.Since(started).Round(time.Millisecond).String()
 	fields := []any{"task_id", taskID, "scope", scope, "success", progress.Success,
 		"skipped", progress.Skipped, "failed", progress.Failed, "total", progress.Total,
@@ -489,7 +509,6 @@ func (a *App) executeScrapeAvatars(cfg scraper.Config, libraryID int64, limit in
 	}
 	if err != nil {
 		a.finishTask(taskID, err)
-		a.endScrape(err)
 		a.cache.Clear()
 		// 提前结束也要带计数与首因：只写 error 的日志看不出已经处理了多少、
 		// 失败的是哪一条，等于把「为什么失败」又丢回给了任务行。
@@ -498,7 +517,6 @@ func (a *App) executeScrapeAvatars(cfg scraper.Config, libraryID int64, limit in
 		return err
 	}
 	a.finishTask(taskID, err)
-	a.endScrape(err)
 	a.cache.Clear()
 	slog.Info("演员头像任务结束", fields...)
 	return err
@@ -1024,14 +1042,4 @@ func elapsedMS(start time.Time) int64 { return time.Since(start).Milliseconds() 
 // scraperFor 按配置构造刮削器（每次读最新配置，保存即时生效）。
 func (a *App) scraperFor(cfg scraper.Config) *scraper.Scraper {
 	return scraper.New(cfg, a.db)
-}
-
-// startScrapeTask 申请启动一类刮削任务（互斥 + 状态置位）。
-// 返回错误时调用方负责写 HTTP 响应：errScrapeBusy → 409，errServerShuttingDown → 503。
-//
-// 这里只做并发门（beginScrape），不再 claimNFO：NFO 通道的占用改由
-// executeScrape / executeScrapeAvatars 在自己的 goroutine 里 claim+defer release，
-// 保证「占用与释放」在同一个栈上，goroutine 起不来也不会把通道永久锁死。
-func (a *App) startScrapeTask(kind string, total int) error {
-	return a.beginScrape(kind, total)
 }

@@ -91,7 +91,7 @@ func (a *App) runScheduledSprites(parent context.Context, task scheduler.Task) e
 		slog.Info("雪碧图计划任务跳过：上一轮生成仍在执行", "name", task.Name, "task_id", task.ID)
 		return fmt.Errorf("%w：上一轮雪碧图生成仍在执行", scheduler.ErrBusy)
 	}
-	if !a.claimNFO("sprites") {
+	if !a.claimNFOFor("sprites", task.ID) {
 		a.sprites.mu.Unlock()
 		slog.Info("雪碧图计划任务跳过：刮削/翻译等媒体维护任务正在占用", "name", task.Name, "task_id", task.ID)
 		return fmt.Errorf("%w：刮削或翻译等媒体维护任务正在占用", scheduler.ErrBusy)

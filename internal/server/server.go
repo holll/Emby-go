@@ -169,6 +169,8 @@ type App struct {
 	nfoGate  sync.Mutex
 	nfoOwner string
 	nfoRefs  int
+	nfoTurn  *nfoWaiter // 已唤醒、正在准备目标的队首；和队列一起受 nfoGate 保护
+	nfoQueue []*nfoWaiter
 
 	// 刮削任务状态。scratchCtx 挂在 rootCtx 之下，与探测任务同样的理由：
 	// 任务在 goroutine 里跑，不能用请求 context（handler 返回即取消）。

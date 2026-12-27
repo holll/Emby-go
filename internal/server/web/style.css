@@ -371,6 +371,9 @@ td .sub { display: block; color: var(--muted); font-size: var(--text-12); }
 .sched-card-head .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sched-card-meta { display: flex; flex-wrap: wrap; gap: var(--space-12); color: var(--dim); font-size: var(--text-12); }
 .sched-card-state { display: grid; gap: 2px; }
+[data-scheduled-last] { white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.btn[data-role="stop"][hidden] { display: none; }
+#sched-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .sched-card .row-actions { justify-content: flex-start; flex-wrap: wrap; }
 .sched-card-state, .sched-card-meta { overflow-wrap: anywhere; }
 

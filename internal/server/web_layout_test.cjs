@@ -1207,6 +1207,51 @@ test('计划任务运行态：执行中角标、已运行时长与可停止类�
   assert.deepEqual(await evaluate('__errors'), []);
 });
 
+test('计划任务等待态：表格和卡片展示队列、限制操作，轮询至执行和终态', { timeout: 60000 }, async t => {
+  if (!available(t)) return;
+  const { call, evaluate } = await browser(t);
+  await evaluate(`(async()=>{
+    window.__probe={id:1,name:'补探测',type:'probe',cron:'0 4 * * *',params:'{}',enabled:true,config_etag:'f1'};
+    window.__scheduledItems={items:[{...__probe,waiting:true,waiting_for:'前序计划任务',queue_position:2,last_status:'skipped',last_message:'旧的跳过提示'}],types:{probe:'媒体信息探测'}};
+    window.__readPlan=()=>{
+      const control=role=>document.querySelector('[data-role="'+role+'"]');
+      return {state:document.querySelector('[data-scheduled-state]').textContent.trim(),
+        note:document.querySelector('[data-scheduled-last]').textContent,stop:control('stop').checkVisibility(),
+        disabled:['run','toggle','edit','del'].map(role=>control(role).disabled),elapsed:document.querySelector('[data-scheduled-elapsed]').checkVisibility(),
+        fits:document.documentElement.scrollWidth<=innerWidth+1};
+    };
+    await page('scheduled');
+  })()`);
+  const waiting = await evaluate('__readPlan()');
+  assert.equal(waiting.state, '等待执行');
+  assert.match(waiting.note, /队列第 2 位.*自动执行\n当前占用：前序计划任务/);
+  assert.doesNotMatch(waiting.note, /旧的跳过提示/);
+  assert.deepEqual(waiting.disabled, [true,true,true,true]); assert.equal(waiting.stop, false); assert.equal(waiting.elapsed, false);
+  await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 844, deviceScaleFactor: 1, mobile: true });
+  await evaluate(`(async()=>{
+    localStorage.setItem('emby_scheduled_layout','card');await page('scheduled');
+    document.querySelector('[data-scheduled-manage]').click();
+    for(const role of ['run','toggle','edit','del']) document.querySelector('[data-role="'+role+'"]').click();
+  })()`);
+  assert.deepEqual(await evaluate('__readPlan()'), waiting); assert.equal(waiting.fits, true);
+  const transition = async (next, selector) => evaluate(`(async()=>{
+    __scheduledItems.items=[{...__probe,...${JSON.stringify(next)}}];
+    for(let i=0;i<160&&!(${selector});i++)await new Promise(r=>setTimeout(r,50));
+    return __readPlan();
+  })()`);
+  const first = await transition({waiting:true,waiting_for:'扫库（123 / 456）',queue_position:1}, `__readPlan().note.includes('扫库')`);
+  assert.match(first.note, /第 1 位.*自动执行\n当前占用：扫库（123 \/ 456）/);
+  const run = await transition({running:true,started_at:new Date().toISOString()}, `__readPlan().elapsed`);
+  assert.equal(run.state,'进行中'); assert.equal(run.stop,true); assert.equal(run.elapsed,true);
+  assert.deepEqual(run.disabled,[true,false,false,false]);
+  const done = await transition({last_status:'success',last_message:'已完成'}, `__readPlan().state==='成功'`);
+  assert.equal(done.state,'成功'); assert.equal(done.stop,false); assert.equal(done.elapsed,false);
+  assert.deepEqual(done.disabled,[false,false,false,false]);
+  assert.equal(await evaluate(`scheduledRunningTimer===null`),true);
+  assert.equal(await evaluate(`__calls.filter(c=>c.method!=='GET').length`),0);
+  assert.deepEqual(await evaluate('__errors'), []);
+});
+
 test('计划任务布局：表格与卡片互换、偏好记忆、运行态沿用同一套锚点', { timeout: 60000 }, async t => {
   if (!available(t)) return;
   const { call, evaluate } = await browser(t);

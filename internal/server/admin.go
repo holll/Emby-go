@@ -317,13 +317,17 @@ var errScanBusy = errors.New("扫描正在进行中")
 // beginScan / updateScanProgress / endScan 维护管理端可轮询的扫描进度。
 // beginScan 返回 false 表示已有扫描在跑，或有探测/刮削占用着同一批 NFO。
 func (a *App) beginScan(libraries int, taskID int64, mode scanner.ScanMode) bool {
+	return a.beginScanFor(libraries, taskID, mode, 0)
+}
+
+func (a *App) beginScanFor(libraries int, taskID int64, mode scanner.ScanMode, scheduledID int64) bool {
 	a.scanMu.Lock()
 	defer a.scanMu.Unlock()
 	if a.scanStatus.Running {
 		return false
 	}
 	// 探测/刮削也在写同一批 NFO，且整库扫描的 DeleteMissingSources 需要独占遍历。
-	if !a.claimNFO("scan") {
+	if !a.claimNFOFor("scan", scheduledID) {
 		return false
 	}
 	a.scanRunSeq++
@@ -491,10 +495,10 @@ func scanMarkerQuery(c *gin.Context) (scanRootMarker, bool) {
 // scanLibraries 扫描指定媒体库（libraryID=0 表示全部）。扫描即重建：
 // 逐文件 upsert，收尾按磁盘现状删除失效索引行，再清缓存。
 func (a *App) scanLibraries(libraryID, taskID int64, mode scanner.ScanMode, allowEmptyRemoval bool, markers ...scanRootMarker) (scanner.Result, error) {
-	return a.scanLibrariesWithDiscovery(libraryID, taskID, mode, allowEmptyRemoval, false, markers...)
+	return a.scanLibrariesWithDiscovery(libraryID, taskID, mode, allowEmptyRemoval, false, 0, markers...)
 }
 
-func (a *App) scanLibrariesWithDiscovery(libraryID, taskID int64, mode scanner.ScanMode, allowEmptyRemoval, discovery bool, markers ...scanRootMarker) (scanner.Result, error) {
+func (a *App) scanLibrariesWithDiscovery(libraryID, taskID int64, mode scanner.ScanMode, allowEmptyRemoval, discovery bool, scheduledID int64, markers ...scanRootMarker) (scanner.Result, error) {
 	marker := scanRootMarker{}
 	if len(markers) > 0 {
 		marker = markers[0]
@@ -513,7 +517,7 @@ func (a *App) scanLibrariesWithDiscovery(libraryID, taskID int64, mode scanner.S
 	if len(selected) == 0 {
 		return scanner.Result{}, sql.ErrNoRows
 	}
-	if !a.beginScan(len(selected), taskID, mode) {
+	if !a.beginScanFor(len(selected), taskID, mode, scheduledID) {
 		return scanner.Result{}, errScanBusy
 	}
 	// 用 defer 释放扫描状态与 NFO 写入通道：中途 panic 时若走不到 endScan，
@@ -623,7 +627,7 @@ func (a *App) adminScan(c *gin.Context) {
 		return
 	}
 	taskID := a.startTask("scan")
-	result, err := a.scanLibrariesWithDiscovery(libraryID, taskID, mode, allowEmpty, true, marker)
+	result, err := a.scanLibrariesWithDiscovery(libraryID, taskID, mode, allowEmpty, true, 0, marker)
 	a.finishTask(taskID, err)
 	if err != nil {
 		if errors.Is(err, errScanBusy) {

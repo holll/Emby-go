@@ -400,6 +400,10 @@ var errProbeBusy = errors.New("媒体信息探测正在进行中")
 // 关停窗口内返回 errServerShuttingDown：rootCtx 门在已持有的 probeTaskMu 内判断，
 // 所以「不会被 workerWG.Wait 覆盖的登记」一定发生在 Wait 之前。
 func (a *App) beginProbe(total int) error {
+	return a.beginProbeFor(total, 0)
+}
+
+func (a *App) beginProbeFor(total int, scheduledID int64) error {
 	a.probeTaskMu.Lock()
 	defer a.probeTaskMu.Unlock()
 	if a.rootCtx.Err() != nil {
@@ -408,7 +412,7 @@ func (a *App) beginProbe(total int) error {
 	if a.probeStatus.Running {
 		return errProbeBusy
 	}
-	if !a.claimNFO("probe") {
+	if !a.claimNFOFor("probe", scheduledID) {
 		return errProbeBusy
 	}
 	ctx, cancel := context.WithCancel(a.rootCtx)

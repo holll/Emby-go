@@ -113,7 +113,7 @@ func TestScheduledTranslationExecutionScopeProgressAndFailure(t *testing.T) {
 		return scraper.TranslationResult{Changed: true}, nil
 	}
 	params := map[string]any{"library_id": f.lib, "fields": []any{"plot"}, "opaque": "keep"}
-	if err := f.a.runScheduledTask(context.Background(), scheduler.Task{Type: "translate", Params: params}); err != nil {
+	if err := f.a.runScheduledTask(context.Background(), scheduler.Task{ID: 1, Type: "translate", Params: params}); err != nil {
 		t.Fatal(err)
 	}
 	status := f.a.translationSnapshot()

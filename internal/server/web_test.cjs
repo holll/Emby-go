@@ -607,6 +607,7 @@ test('412后其他行切换成功或失败、删除均不重绘表单或替换�
     env.box.document.querySelectorAll = () => [el]; env.box.pageGen = 1;
     env.box.api = async () => { if (fail) throw Error('fixture unavailable'); };
     env.box.refreshPage = () => { refreshed++; }; env.box.confirm = () => true;
+    vm.runInContext(section('  const latestTasks =', '  const scheduledState ='), env.box);
     vm.runInContext(section("  document.querySelectorAll('[data-role]').forEach", '\n}\n\n/* ---------------------------------------------------------------- 运行日志 */'), env.box);
     await el.action();
     assert.equal(refreshed, 0); assert.equal(env.fields['#s-name'].value, 'Renamed');
@@ -2907,6 +2908,7 @@ test('手动执行禁调度的翻译计划也必须确认范围，保持enabled�
     setTimeout: () => 1, clearTimeout() {},
     api: async (url, options) => { calls.push({ url, ...options }); return {}; }, toast: message => messages.push(message) });
   vm.runInContext(section('function translationPayload(', 'function translationWidget('), box);
+  vm.runInContext(section('  const latestTasks =', '  const scheduledState ='), box);
   vm.runInContext(section('      const holdKey =', "    } else if (role === 'edit')"), box);
   await click(); assert.equal(calls.length, 0); assert.match(confirmations[0], /媒体库 7/); assert.match(confirmations[0], /plot/); assert.match(confirmations[0], /20/);
   box.accepted = true; await click(); assert.equal(calls[0].url, '/scheduled/42/run'); assert.equal(task.enabled, false);
@@ -2921,14 +2923,14 @@ function scheduledRunFixture({ failure = 0, observeFailure = false, pending = fa
   const status = { textContent: '', isConnected: true };
   const state = { innerHTML: '' }, elapsed = { hidden: true, textContent: '', dataset: {} }, last = { textContent: '' };
   const el = { disabled: false, isConnected: true, addEventListener(_, fn) { click = fn; } };
-  const box = sandbox({ id: '42', items: [{ id: 42, type: 'scan' }], gen: 1, el,
+  const box = sandbox({ id: '42', items: [{ id: 42, type: 'scan' }], editing: null, gen: 1, el,
     Date: { now: () => now }, scheduledRunHolds: new Map(), scheduledWatchStop: null,
     setTimeout(fn, delay) { const id = ++next; timers.set(id, { fn, delay }); return id; }, clearTimeout(id) { timers.delete(id); },
     document: {
       querySelector: selector => selector === '#scheduled-observation' ? status
         : selector.includes('data-scheduled-state') ? state
         : selector.includes('data-scheduled-elapsed') ? elapsed
-        : selector.includes('data-scheduled-last') ? last : null,
+        : selector.includes('data-scheduled-last') ? last : selector.includes('data-role="run"') ? el : null,
       querySelectorAll: () => []
     },
     api: async (url, options = {}) => { calls.push({ url, options });
@@ -2936,6 +2938,7 @@ function scheduledRunFixture({ failure = 0, observeFailure = false, pending = fa
       if (url.endsWith('/run')) { if (pending) await new Promise(resolve => { resolvePost = resolve; }); if (failure) throw Object.assign(Error('rejected'), { status: failure }); return {}; }
       return { items: [{ id: 42, last_status: 'success', last_message: 'latest', last_run_at: '' }] };
     }, runBadge: value => value, esc: String, fmtTime: String, toast: message => messages.push(message) });
+  vm.runInContext(section('  const latestTasks =', '  const scheduledState ='), box);
   vm.runInContext(section('      const holdKey =', "    } else if (role === 'edit')"), box);
   box.scheduledElapsed = () => '';
   box.scheduledStopSupported = () => false;
@@ -2958,6 +2961,28 @@ test('计划执行单次POST、接受不等于完成，刷新最近记录并有�
   assert.equal(env.signals[0].aborted, true); assert.equal(env.box.scheduledWatchStop, null);
   const reads = env.calls.length; await env.tick(5000); assert.equal(env.calls.length, reads);
   await env.tick(30001); assert.equal(env.el.disabled, false);
+});
+
+test('计划执行观察到等待后转入持续轮询，30 秒解锁不能放开仍在队列或运行的任务', async () => {
+  for (const running of [false, true]) {
+    const env = scheduledRunFixture();
+    let watches = 0;
+    env.box.startRunningWatch = () => watches++;
+    const request = env.box.api;
+    env.box.api = async (url, options) => url === '/scheduled'
+      ? { items: [{ id: 42, waiting: true, waiting_for: '扫库（123 / 456）', queue_position: 1 }] }
+      : request(url, options);
+    await env.click(); await env.flush();
+    assert.match(env.state.innerHTML, /等待执行/);
+    assert.match(env.last.textContent, /队列第 1 位.*自动执行\n当前占用：扫库（123 \/ 456）/);
+    assert.equal(watches, 1); assert.equal(env.box.scheduledWatchStop, null);
+    assert.match(env.status.textContent, /自动更新/);
+    if (running) vm.runInContext('applyScheduledState({id:42,running:true})', env.box);
+    await env.tick(30001); await env.click();
+    assert.equal(env.el.disabled, true); assert.equal(env.calls.length, 1);
+    vm.runInContext("applyScheduledState({id:42,last_status:'success'})", env.box);
+    assert.equal(env.el.disabled, false);
+  }
 });
 
 test('计划观察读取失败不误报执行失败，网络未知不重发，明确4xx才可重试', async () => {

@@ -52,7 +52,7 @@ func TestScheduledCoverRejectsUnsafeOrMismatchedOptions(t *testing.T) {
 
 func TestScheduledScanSavesLibraryResults(t *testing.T) {
 	app, _, _ := collectionCoverFixture(t, map[string]bool{"a": false})
-	if err := app.runScheduledTask(t.Context(), scheduler.Task{Type: "scan"}); err != nil {
+	if err := app.runScheduledTask(t.Context(), scheduler.Task{ID: 1, Type: "scan"}); err != nil {
 		t.Fatal(err)
 	}
 	rec, ok, err := app.db.TaskRecordByID(app.nextTaskID)

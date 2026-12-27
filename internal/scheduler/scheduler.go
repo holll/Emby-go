@@ -161,6 +161,13 @@ func (s *Scheduler) release(id int64) {
 	s.runMu.Unlock()
 }
 
+// MarkStarted 排队后以实际获得执行权的时刻计算运行时长。调用方仍持有该 ID 的执行权。
+func (s *Scheduler) MarkStarted(id int64) {
+	s.runMu.Lock()
+	s.runningAt[id] = time.Now()
+	s.runMu.Unlock()
+}
+
 // Running 返回正在执行的任务 id → 开始时间快照，供管理端展示运行态。
 func (s *Scheduler) Running() map[int64]time.Time {
 	s.runMu.Lock()
