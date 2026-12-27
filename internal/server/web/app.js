@@ -206,7 +206,7 @@ function sessionsPanel(sessions) {
     const poster = item.ImageTags?.Primary ? embyImageURL(item, 'Primary', 80) : '';
     const detail = [session.UserName || '未知用户', total ? `${percent}%` : '', position ? ticksToClock(position) : ''].filter(Boolean).join(' · ');
     return `<li><button type="button" class="dash-session" data-session-item="${esc(item.Id || '')}">
-      ${poster ? `<img class="dash-session-poster" loading="lazy" src="${esc(poster)}" alt="">` : '<span class="dash-session-poster is-empty" aria-hidden="true"></span>'}
+      ${smallPoster(poster)}
       <span class="dash-session-body"><strong>${esc(title)}</strong><small>${esc(detail)}</small>${total ? `<span class="dash-session-progress"><i style="width:${percent}%"></i></span>` : ''}</span>
     </button></li>`;
   }).join('')}</ul>`;
@@ -228,17 +228,37 @@ function tasksPanel(tasks) {
 
 // 概览「最近活动」：播放记录摘要（同用户同影片合并），完整列表在防火墙页。
 // 时间为 UTC 原文截断显示——不偷偷做本地时区换算，避免和后台日志对不上。
-function activityTime(value) {
+function activityTime(value, withSeconds = false) {
   const text = String(value || '');
-  return /^\d{4}-\d{2}-\d{2}T/.test(text) ? text.replace('T', ' ').slice(0, 16) + ' UTC' : text;
+  return /^\d{4}-\d{2}-\d{2}T/.test(text) ? text.replace('T', ' ').slice(0, withSeconds ? 19 : 16) + ' UTC' : text;
 }
+
+function playbackPoster(event) {
+  return smallPoster(event.has_poster ? `/emby/Items/${encodeURIComponent(event.movie_id)}/Images/Primary?maxWidth=80` : '');
+}
+
+function smallPoster(src) {
+  return `<span class="playback-poster" aria-hidden="true">${icon('film')}${src ? `<img src="${esc(src)}" width="40" height="60" loading="lazy" decoding="async" alt="">` : ''}</span>`;
+}
+
+// Capture image errors (they do not bubble) and reveal the placeholder beneath.
+content.addEventListener('error', event => {
+  if (event.target.matches('.playback-poster > img')) event.target.remove();
+}, true);
 
 function activityPanel(events) {
   if (!events.length) return '<p class="dash-note">最近还没有播放记录。</p>';
   return `<ul class="dash-activity-list">${events.map(event => {
     const title = event.movie_title || (event.movie_id ? '#' + event.movie_id : '未知条目');
-    const detail = [event.user_name || '已删除用户', Number(event.play_count) > 0 ? `${event.play_count} 次` : '', activityTime(event.last_at), playbackKindText(event.last_kind)].filter(Boolean).join(' · ');
-    return `<li class="dash-activity"><span class="dash-activity-body"><strong>${esc(title)}</strong><small>${esc(detail)}</small></span></li>`;
+    const user = event.user_name || '已删除用户';
+    const count = event.play_count > 0 ? ` · ${event.play_count} 次` : '';
+    const position = ticksToClock(event.position_ticks);
+    return `<li class="dash-activity">${playbackPoster(event)}
+      <div class="dash-activity-body">
+        <strong>${esc(title)}</strong><small>${esc(user + count)}</small>
+        <span class="dash-activity-event">${esc(playbackKindText(event.last_kind))}${position === '—' ? '' : ` · ${position}`}</span>
+        <time datetime="${esc(event.last_at)}">${esc(activityTime(event.last_at))}</time>
+      </div></li>`;
   }).join('')}</ul>`;
 }
 
@@ -2223,7 +2243,7 @@ let firewallFilters = { ip: '', result: 'all' };
 let firewallLoginPage = 0, firewallPlayPage = 0;
 let firewallRender = 0;
 
-const playbackKindText = kind => ({ playing: '播放中', progress: '进度', stopped: '停止' }[kind] || kind || '—');
+const playbackKindText = kind => ({ start: '开始播放', playing: '播放中', progress: '播放进度', stopped: '停止播放' }[kind] || kind || '—');
 // position_ticks 是 Emby 的 100 纳秒刻度，10,000,000 ticks = 1 秒。没有总时长就不算百分比。
 const ticksToClock = ticks => {
   const seconds = Math.floor(Math.max(0, Number(ticks) || 0) / 10000000);
@@ -2231,9 +2251,9 @@ const ticksToClock = ticks => {
   const pad = value => String(value).padStart(2, '0');
   return `${pad(Math.floor(seconds / 3600))}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
 };
-function firewallPager(id, page, total, label) {
+function firewallPager(id, page, total) {
   const pages = Math.max(1, Math.ceil(total / FIREWALL_PAGE_SIZE));
-  return `<div class="pager" data-pager="${id}"><button type="button" class="btn btn-sm" data-page-step="-1"${page <= 0 ? ' disabled' : ''}>上一页</button><span class="hint" style="margin:0">第 ${page + 1} / ${pages} 页 · 共 ${total} 条${label || ''}</span><button type="button" class="btn btn-sm" data-page-step="1"${page + 1 >= pages ? ' disabled' : ''}>下一页</button></div>`;
+  return `<div class="pager" data-pager="${id}"><button type="button" class="btn btn-sm" data-page-step="-1"${page <= 0 ? ' disabled' : ''}>上一页</button><span class="hint" style="margin:0">第 ${page + 1} / ${pages} 页 · 共 ${total} 条</span><button type="button" class="btn btn-sm" data-page-step="1"${page + 1 >= pages ? ' disabled' : ''}>下一页</button></div>`;
 }
 
 async function pageFirewall() {
@@ -2268,8 +2288,9 @@ async function pageFirewall() {
     </div>
     <div id="firewall-panel-play" class="firewall-panel" role="tabpanel" aria-labelledby="firewall-tab-play" tabindex="0" hidden>
       <section class="panel firewall-audit" aria-labelledby="firewall-play-title">
-        <div class="panel-head"><h2 id="firewall-play-title">播放记录</h2><span class="hint" style="margin:0">同一用户同一影片合并为一行 · 保留 90 天</span><button id="firewall-play-refresh" class="btn btn-sm" type="button">${icon('refresh')} 刷新</button></div>
-        <div id="firewall-play-body"></div>
+        <div class="panel-head"><div><h2 id="firewall-play-title">播放记录</h2><p class="hint">按账户和影片合并 · 保留 90 天</p></div><button id="firewall-play-refresh" class="btn btn-sm" type="button">${icon('refresh')} 刷新</button></div>
+        <p id="firewall-play-error" role="alert" hidden></p>
+        <div id="firewall-play-body"><p class="hint">正在读取播放记录…</p></div>
       </section>
     </div>`;
   firewallStop = window.mountIPBlocklist(content.querySelector('#firewall-blocklist'), { apiRequest: api, isCurrent: current });
@@ -2284,6 +2305,11 @@ async function pageFirewall() {
     button.tabIndex = selected ? 0 : -1;
     panel.hidden = !selected;
   });
+  if (location.hash === '#activity') {
+    firewallPlayPage = 0;
+    selectFirewallTab(content.querySelector('#firewall-tab-play'));
+    window.scrollTo(0, 0);
+  }
   firewallTabs.forEach(({ button }, index) => {
     button.addEventListener('click', () => selectFirewallTab(button));
     button.addEventListener('keydown', event => {
@@ -2298,8 +2324,9 @@ async function pageFirewall() {
 
   const loginBody = content.querySelector('#firewall-login-body'), playBody = content.querySelector('#firewall-play-body');
   const loginError = content.querySelector('#firewall-login-error');
+  const playError = content.querySelector('#firewall-play-error');
 
-  let loginSeq = 0, playSeq = 0;
+  let loginSeq = 0, playSeq = 0, displayedPlayPage;
   const renderLogins = async () => {
     const seq = ++loginSeq, page = firewallLoginPage;
     const query = new URLSearchParams({ start: String(page * FIREWALL_PAGE_SIZE), limit: String(FIREWALL_PAGE_SIZE), result: firewallFilters.result });
@@ -2318,22 +2345,38 @@ async function pageFirewall() {
           const ip = String(e.ip || '').trim(), isBlocked = ip && blocked.has(ip);
           return `<tr><td data-label="时间" class="mono">${esc(e.created_at)}</td><td data-label="账户">${esc(e.name || '—')}</td><td data-label="来源 IP" class="mono">${esc(ip || '—')}</td><td data-label="结果">${e.success ? '成功' : '失败'}</td><td data-label="操作">${ip ? `<button type="button" class="btn btn-sm" data-block-ip="${esc(ip)}"${isBlocked ? ' disabled aria-disabled="true"' : ''}>${isBlocked ? '已拉黑' : '拉黑'}</button>` : '—'}</td></tr>`;
         }).join('')}</tbody>
-      </table></div>${firewallPager('login', page, total, '')}` : empty('暂无登录记录', '登录成功与失败都会记录。')}`;
+      </table></div>${firewallPager('login', page, total)}` : empty('暂无登录记录', '登录成功与失败都会记录。')}`;
   };
 
   const renderPlays = async () => {
     const seq = ++playSeq, page = firewallPlayPage;
     let data;
     try { data = await api(`/playback-events?start=${page * FIREWALL_PAGE_SIZE}&limit=${FIREWALL_PAGE_SIZE}`); }
-    catch (error) { if (current() && seq === playSeq) throw error; return; }
+    catch (error) {
+      if (!current() || seq !== playSeq) return;
+      playError.textContent = `播放记录读取失败：${error.message || '请重试'}`;
+      playError.hidden = false;
+      if (displayedPlayPage === undefined) playBody.innerHTML = '';
+      else firewallPlayPage = displayedPlayPage;
+      return;
+    }
     if (!current() || seq !== playSeq) return;
+    playError.hidden = true;
     const items = data.items || [], total = Number(data.total) || 0;
     if (page > 0 && !items.length) { firewallPlayPage = 0; return renderPlays(); }
-    playBody.innerHTML = `${items.length ? `<div class="table-wrap audit-table" tabindex="0" role="region" aria-label="播放记录"><table>
+    displayedPlayPage = page;
+    playBody.innerHTML = `${items.length ? `<div class="table-wrap audit-table playback-table" tabindex="0" role="region" aria-label="播放记录"><table>
         <caption class="sr-only">播放记录</caption>
         <thead><tr><th scope="col">影片</th><th scope="col">账户</th><th scope="col">累计次数</th><th scope="col">最近播放</th><th scope="col">最近进度</th><th scope="col">最近事件</th></tr></thead>
-        <tbody>${items.map(e => `<tr><td data-label="影片">${esc(e.movie_title || '#' + e.movie_id)}</td><td data-label="账户">${esc(e.user_name || '已删除用户')}</td><td data-label="累计次数" class="mono">${esc(e.play_count)}</td><td data-label="最近播放" class="mono">${esc(e.last_at || '—')}</td><td data-label="最近进度" class="mono">${esc(ticksToClock(e.position_ticks))}</td><td data-label="最近事件">${esc(playbackKindText(e.last_kind))}</td></tr>`).join('')}</tbody>
-      </table></div>${firewallPager('play', page, total, '（合并后）')}` : empty('暂无播放记录', '播放/进度/停止事件会合并记录在这里。')}`;
+        <tbody>${items.map(e => `<tr>
+          <td data-label="影片"><span class="playback-movie">${playbackPoster(e)}<strong>${esc(e.movie_title || '#' + e.movie_id)}</strong></span></td>
+          <td data-label="账户">${esc(e.user_name || '已删除用户')}</td>
+          <td data-label="累计次数" class="mono">${esc(e.play_count)} 次</td>
+          <td data-label="最近播放" class="mono"><time datetime="${esc(e.last_at)}">${esc(activityTime(e.last_at, true) || '—')}</time></td>
+          <td data-label="最近进度" class="mono">${ticksToClock(e.position_ticks)}</td>
+          <td data-label="最近事件">${esc(playbackKindText(e.last_kind))}</td>
+        </tr>`).join('')}</tbody>
+      </table></div>${firewallPager('play', page, total)}` : empty('暂无播放记录', '开始播放后，记录会显示在这里。')}`;
   };
 
   const load = async () => {
@@ -2345,8 +2388,6 @@ async function pageFirewall() {
       loginError.textContent = error.status === 400 ? '请输入有效的 IPv4 或 IPv6 地址；不支持模糊匹配或 CIDR。' : `读取失败：${error.message || '请重试'}`;
     }
   };
-  await load();
-
   const form = content.querySelector('#firewall-login-filter');
   const apply = async reset => {
     if (!current()) return;
@@ -2368,7 +2409,7 @@ async function pageFirewall() {
   form.addEventListener('submit', event => { event.preventDefault(); void apply(false); });
   content.querySelector('#firewall-login-reset').addEventListener('click', () => { void apply(true); });
   content.querySelector('#firewall-login-refresh').addEventListener('click', () => { void load(); });
-  content.querySelector('#firewall-play-refresh').addEventListener('click', async () => { if (current()) { try { await renderPlays(); } catch (error) { toast(error.message || '读取失败', 'error'); } } });
+  content.querySelector('#firewall-play-refresh').addEventListener('click', renderPlays);
 
   loginBody.addEventListener('click', async event => {
     const button = event.target.closest('button[data-block-ip]');
@@ -2404,8 +2445,9 @@ async function pageFirewall() {
     const next = firewallPlayPage + Number(step.dataset.pageStep);
     if (next < 0 || !current()) return;
     firewallPlayPage = next;
-    try { await renderPlays(); } catch (error) { if (current()) toast(error.message || '读取失败', 'error'); }
+    await renderPlays();
   });
+  await load();
 }
 
 // 设置页 = 只读服务设置 + API 密钥管理（原独立的「API 密钥」页已并入这里）。

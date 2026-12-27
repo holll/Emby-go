@@ -679,14 +679,16 @@ test('概览正在播放：会话卡显示用户与进度，点开进详情，�
   assert.equal(empty.count, '0 个会话');
   await evaluate(`window.__sessions=[{Id:'s1',UserName:'alice',PlayState:{PositionTicks:250000000},NowPlayingItem:{Id:'1',Name:'长详情验证',RunTimeTicks:1000000000,ImageTags:{Primary:'tag1'},UserData:{}}}]`);
   const card = await evaluate(`(async()=>{await page('overview');for(let i=0;i<100&&!document.querySelector('[data-session-item]');i++)await new Promise(r=>setTimeout(r,20));
-    const button=document.querySelector('[data-session-item]'), poster=button.querySelector('img'), bar=button.querySelector('.dash-session-progress i');
+    const button=document.querySelector('[data-session-item]'), bar=button.querySelector('.dash-session-progress i');
+    const rendered = document.createElement('template'); rendered.innerHTML = sessionsPanel(__sessions);
     return {count:document.querySelector('[data-dash="sessions-count"]').textContent, title:button.querySelector('strong').textContent,
-      detail:button.querySelector('small').textContent, width:bar.style.width, poster:!!poster, item:button.dataset.sessionItem};})()`);
+      detail:button.querySelector('small').textContent, width:bar.style.width, poster:rendered.content.querySelector('img').getAttribute('src'), frame:button.querySelector('.playback-poster').offsetWidth, item:button.dataset.sessionItem};})()`);
   assert.equal(card.count, '1 个会话');
   assert.equal(card.title, '长详情验证');
   assert.match(card.detail, /alice · 25% · \d\d:\d\d:\d\d/);
   assert.equal(card.width, '25%');
-  assert.equal(card.poster, true, '有 Primary 标签时显示海报');
+  assert.equal(card.poster, '/emby/Items/1/Images/Primary?maxWidth=80&tag=tag1');
+  assert.equal(card.frame, 40, '本地夹具无图片，仍保留海报位置');
   assert.equal(card.item, '1');
   const archiveRows = () => evaluate(`(()=>{
     const live=document.querySelector('#dash-panel-live');
@@ -860,7 +862,7 @@ test('卡片更多菜单：按钮与右键共用、键盘可开合、动作走�
 
 test('概览最近活动：显示播放记录摘要、UTC 时间、全量记录入口且只读', { timeout: 60000 }, async t => {
   if (!available(t)) return;
-  const { evaluate } = await browser(t);
+  const { call, evaluate } = await browser(t);
   await evaluate(`(()=>{window.__playbackEvents=[
     {user_id:1,user_name:'owner',movie_id:7,movie_title:'测试影片 A',play_count:3,last_at:'2026-11-15T09:12:33Z',position_ticks:600000000,last_kind:'progress'},
     {user_id:2,user_name:'',movie_id:9,movie_title:'',play_count:1,last_at:'2026-11-14T20:00:00Z',position_ticks:0,last_kind:'start'},
@@ -873,15 +875,15 @@ test('概览最近活动：显示播放记录摘要、UTC 时间、全量记录�
     const rows = [...box.querySelectorAll('.dash-activity')];
     return {rows: rows.length,
       titles: rows.map(r => r.querySelector('strong').textContent),
-      details: rows.map(r => r.querySelector('small').textContent),
+      details: rows.map(r => ['small', '.dash-activity-event', 'time'].map(sel => r.querySelector(sel).textContent)),
       link: document.querySelector('#overview-activity-title').closest('.dash-panel-head').querySelector('a').getAttribute('href'),
       posts: __calls.filter(c=>c.method==='POST').length};
   })()`);
   assert.equal(shown.rows, 3);
   assert.deepEqual(shown.titles, ['测试影片 A', '#9','测试影片 3']);
-  assert.match(shown.details[0], /^owner · 3 次 · 2026-11-15 09:12 UTC · /);
-  assert.match(shown.details[1], /^已删除用户 · 1 次 · 2026-11-14 20:00 UTC · /);
-  assert.equal(shown.link, '#firewall');
+  assert.deepEqual(shown.details[0], ['owner · 3 次', '播放进度 · 00:01:00', '2026-11-15 09:12 UTC']);
+  assert.deepEqual(shown.details[1], ['已删除用户 · 1 次', '开始播放', '2026-11-14 20:00 UTC']);
+  assert.equal(shown.link, '#activity');
   assert.equal(shown.posts, 0, '首页保持只读');
   const expanded=await evaluate(`(async()=>{
     const disclosure=document.querySelector('#overview-activity-disclosure'), more=document.querySelector('#overview-activity-more');
@@ -897,6 +899,18 @@ test('概览最近活动：显示播放记录摘要、UTC 时间、全量记录�
       requests:__calls.filter(c=>c.url.includes('/playback-events?')).length-requests};
   })()`);
   assert.deepEqual(expanded,{initiallyCollapsed:true,stillOpen:true,focus:true,rows:['测试影片 4','测试影片 5','测试影片 6','刷新后的影片'],requests:1});
+  await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 460, deviceScaleFactor: 1, mobile: true });
+  const destination = await evaluate(`(async()=>{
+    window.scrollTo(0, 270);
+    const scrolled = scrollY > 0;
+    document.querySelector('#overview-activity-title + a').click();
+    for(let i=0;i<100&&!document.querySelector('#firewall-play-body table');i++)await new Promise(requestAnimationFrame);
+    return {scrolled,top:scrollY,play:document.querySelector('#firewall-panel-play').checkVisibility(),
+      selected:document.querySelector('#firewall-tab-play').getAttribute('aria-selected'),
+      blocklist:document.querySelector('#firewall-panel-blocklist').hidden,
+      first:document.querySelector('.playback-movie').textContent};
+  })()`);
+  assert.deepEqual(destination, {scrolled:true,top:0,play:true,selected:'true',blocklist:true,first:'测试影片 A'});
   await evaluate(`(()=>{window.__playbackEvents=[]})()`);
   await evaluate(`(async()=>{await page('overview');})()`);
   await new Promise(r => setTimeout(r, 400));
@@ -1256,6 +1270,8 @@ test('资料处理整合：响应分组、范围独立、旧入口兼容与防�
     assert.equal(layout.scope,true,'legacy translate navigation retains translation controls');
     assert.ok(layout.cards.includes('scrape-run-card')&&layout.cards.includes('avatar-card')&&layout.cards.includes('translation-card'));
     assert.equal(layout.columns,columns, `operation columns at ${width}px`); assert.match(layout.candidate,/12/); assert.ok(layout.scroll<=width+1);
+    const heights = await evaluate(`[...document.querySelectorAll('.scrape-tools-grid .panel.disclosure:not([open]) > summary')].map(s => s.parentElement.offsetHeight - s.offsetHeight)`);
+    assert.ok(heights.length >= 2 && new Set(heights).size === 1, `${width}px: 同级折叠栏留白一致，标题可换行`);
     const scopes=await evaluate(`(async()=>{
       const avatar=document.querySelector('#avatar-card'), form=document.querySelector('#avatar-form');
       const collapsed=!avatar.open&&!form.checkVisibility();
@@ -1922,7 +1938,7 @@ test('防火墙与媒体库：窄屏卡片可读、触控目标达标、长标�
   if (!available(t)) return;
   const { call, evaluate } = await browser(t);
   await evaluate(`(()=>{
-    window.__playbackEvents=[{movie_id:1,movie_title:'长片名'+'很长的电影标题'.repeat(6),user_name:'owner',play_count:3,last_kind:'play',last_played_at:'2026-11-15T09:12:00Z'}];
+    window.__playbackEvents=[{movie_id:1,movie_title:'长片名'+'很长的电影标题'.repeat(6),user_name:'owner'.repeat(12),play_count:3,last_kind:'progress',position_ticks:600000000,last_at:'2026-11-15T09:12:00Z'}];
     window.__libraryItems=[{Id:1,Name:'媒体库'+'超长名称'.repeat(10),Path:'/media/['+'超长目录名'.repeat(8)+']',count:12345},{Id:2,Name:'第二个库',Path:'/media/b',count:2}];
     window.__securityRules=[{network:'203.0.113.0/24',note:'超长备注'.repeat(12),created_at:'2026-11-15T09:00:00Z',blocked:12}];
   })()`);
@@ -1962,6 +1978,12 @@ test('防火墙与媒体库：窄屏卡片可读、触控目标达标、长标�
     m = await measure();
     assert.equal(m.page, width, `${width}px: 媒体库页无横向滚动`);
     assert.equal(m.cards.length, 2, `${width}px: 媒体库两张卡片都在`);
+    const toolbar = await evaluate(`(()=>{
+      const [scan, schedule, add] = [...document.querySelectorAll('.library-toolbar .panel-actions > *')].map(b=>b.getBoundingClientRect());
+      return {equal:scan.width===schedule.width, aligned:scan.left===add.left && schedule.right===add.right,
+        gap:add.top-scan.bottom, icon:document.querySelector('.library-cover-fallback svg').getBoundingClientRect().width};
+    })()`);
+    assert.deepEqual(toolbar, {equal:true, aligned:true, gap:8, icon:32}, `${width}px: 同排操作等宽，主按钮与两边对齐，缺图图标可见`);
     assert.equal(m.cards[0].top === m.cards[1].top, false, `${width}px: 媒体库单列堆叠`);
     for (const card of m.cards) {
       assert.ok(card.right <= width, `${width}px: 媒体库卡片不越出视口`);

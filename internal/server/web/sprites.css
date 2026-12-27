@@ -50,7 +50,7 @@
 .sprites-panel .btn,
 .sprites-timeline .btn,
 .library-sprites .btn,
-.library-sprite-dialog .btn { min-height: 44px; min-width: 44px; white-space: normal; border: 1px solid var(--sprite-line-strong); border-radius: 10px; background: var(--sprite-surface); color: var(--sprite-text); font-weight: 600; box-shadow: none; }
+.library-sprite-dialog .btn { min-height: 44px; min-width: 44px; white-space: normal; border: 1px solid var(--sprite-line-strong); background: var(--sprite-surface); color: var(--sprite-text); font-weight: 600; box-shadow: none; }
 .sprites-panel .btn:not(:disabled):hover,
 .sprites-timeline .btn:not(:disabled):hover,
 .library-sprites .btn:not(:disabled):hover,

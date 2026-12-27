@@ -7,6 +7,7 @@ type PlaybackAuditSummary struct {
 	UserName      string `json:"user_name"`
 	MovieID       int64  `json:"movie_id"`
 	MovieTitle    string `json:"movie_title"`
+	HasPoster     bool   `json:"has_poster,omitempty"`
 	PlayCount     int    `json:"play_count"`
 	LastAt        string `json:"last_at"`
 	PositionTicks int64  `json:"position_ticks"`
@@ -25,6 +26,7 @@ func (s *Store) RecentPlaybackSummaries(userID int64, start, limit int) ([]Playb
 		return nil, 0, err
 	}
 	rows, err := s.db.Query(`SELECT g.user_id,COALESCE(u.name,''),g.movie_id,COALESCE(m.title,''),
+		COALESCE(m.status IN ('success','manual') AND m.poster_path <> '',0),
 		g.play_count,last.created_at,last.position_ticks,last.kind
 		FROM (SELECT e.user_id AS user_id,COALESCE(s.movie_id,0) AS movie_id,
 			COUNT(DISTINCT e.session_key) AS play_count,MAX(e.id) AS last_id
@@ -40,7 +42,7 @@ func (s *Store) RecentPlaybackSummaries(userID int64, start, limit int) ([]Playb
 	out := []PlaybackAuditSummary{}
 	for rows.Next() {
 		var e PlaybackAuditSummary
-		if err := rows.Scan(&e.UserID, &e.UserName, &e.MovieID, &e.MovieTitle, &e.PlayCount, &e.LastAt, &e.PositionTicks, &e.LastKind); err != nil {
+		if err := rows.Scan(&e.UserID, &e.UserName, &e.MovieID, &e.MovieTitle, &e.HasPoster, &e.PlayCount, &e.LastAt, &e.PositionTicks, &e.LastKind); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, e)

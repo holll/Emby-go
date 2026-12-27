@@ -224,7 +224,11 @@ func TestAdminAuditPaginationBoundary(t *testing.T) {
 		if err := a.db.RecordLoginEvent(1, "admin", "192.0.2.1", true, now); err != nil {
 			t.Fatal(err)
 		}
-		id, err := indexFixtureMovie(t, a, store.Movie{LibraryID: lib.ID, SourcePath: fmt.Sprintf("/audit/%d.strm", i), Title: fmt.Sprintf("movie-%d", i), Status: "success"}, 1, now)
+		movie := store.Movie{LibraryID: lib.ID, SourcePath: fmt.Sprintf("/audit/%d.strm", i), Title: fmt.Sprintf("movie-%d", i), Status: "success"}
+		if i == 104 {
+			movie.PosterPath = "/audit/private-poster.jpg"
+		}
+		id, err := indexFixtureMovie(t, a, movie, 1, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,6 +242,18 @@ func TestAdminAuditPaginationBoundary(t *testing.T) {
 	}
 	if items, total, err := a.db.RecentPlaybackSummaries(0, 0, 200); err != nil || len(items) != 105 || total != 105 {
 		t.Fatalf("internal playback limit: count=%d total=%d err=%v", len(items), total, err)
+	}
+	w := apiKeyRotationRequest(a, http.MethodGet, "/api/admin/playback-events?limit=2", token, "", "")
+	var posters struct {
+		Items []struct {
+			Title     string `json:"movie_title"`
+			HasPoster *bool  `json:"has_poster"`
+		} `json:"items"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &posters) != nil || len(posters.Items) != 2 ||
+		posters.Items[0].Title != "movie-104" || posters.Items[0].HasPoster == nil || !*posters.Items[0].HasPoster ||
+		posters.Items[1].Title != "movie-103" || posters.Items[1].HasPoster != nil || strings.Contains(w.Body.String(), "private-poster.jpg") {
+		t.Fatalf("playback poster flags: status=%d body=%s", w.Code, w.Body.String())
 	}
 	for _, endpoint := range []string{"login-events", "playback-events"} {
 		for _, tc := range []struct {

@@ -75,7 +75,7 @@
         <div id="overview-tasks" aria-live="polite">正在读取任务…</div>
       </section>
       <section class="dash-card dash-full" aria-labelledby="overview-activity-title">
-        <div class="dash-panel-head"><h2 id="overview-activity-title">最近活动</h2><a href="#firewall">全部记录 →</a></div>
+        <div class="dash-panel-head"><h2 id="overview-activity-title">最近活动</h2><a href="#activity">全部记录 →</a></div>
         <div id="overview-activity" aria-live="polite">正在读取播放记录…</div>
         <details id="overview-activity-disclosure" class="dash-disclosure" hidden><summary>展开更多活动</summary><div id="overview-activity-more"></div></details>
       </section>

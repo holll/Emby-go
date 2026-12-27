@@ -1784,6 +1784,28 @@ test('图片请求带宽度预算与 1x/2x srcset（FE-11）', () => {
   assert.match(source, /\?maxWidth=540 1x, \$\{backdropBase\}\?maxWidth=1080 2x/);
   assert.match(source, /class="detail-backdrop" src="\$\{esc\(backdrop\)\}"\$\{backdropSrcset \? ` srcset=/);
 });
+test('最近活动与播放记录复用小海报，无图或加载失败时保留占位', () => {
+  let onError;
+  const box = sandbox({ icon: () => '<svg></svg>', esc: String, playbackKindText: String, ticksToClock: () => '—',
+    content: { addEventListener(type, callback, capture) {
+      assert.equal(type, 'error');
+      assert.equal(capture, true);
+      onError = callback;
+    } } });
+  vm.runInContext(section('function activityTime(', 'async function pageOverview()'), box);
+  const rows = box.activityPanel([
+    { movie_id: 7, movie_title: '有封面', has_poster: true },
+    { movie_id: 8, movie_title: '无封面' },
+  ]);
+  assert.match(rows, /<img src="\/emby\/Items\/7\/Images\/Primary\?maxWidth=80" width="40" height="60" loading="lazy" decoding="async" alt="">/);
+  assert.equal(rows.match(/<img /g).length, 1);
+  assert.equal(rows.match(/class="playback-poster" aria-hidden="true"/g).length, 2);
+  assert.match(source, /<td data-label="影片"><span class="playback-movie">\$\{playbackPoster\(e\)\}/);
+  let removed = false;
+  onError({ target: { matches: selector => selector === '.playback-poster > img', remove() { removed = true; } } });
+  assert.equal(removed, true);
+});
+
 test('防火墙页三块：黑名单复用、登录分页筛选拉黑、播放合并分页（批次 1110）', () => {
   const body = section('async function pageFirewall()', '// 设置页 = 只读服务设置');
   // 第一块仍是 security.js 的 IP 黑名单，不复制实现。
@@ -1840,7 +1862,7 @@ test('多用户管理 UI 契约：用户管理、媒体库授权与活动记录�
 });
 
 test('媒体库改为封面卡片网格并保留全部管理操作（批次 1110）', () => {
-  const lib = source.slice(source.indexOf('async function pageLibraries()'), source.indexOf('async function pageLibraries()') + 9000);
+  const lib = section('async function pageLibraries()', 'function mountLibraryPathRows(');
   assert.match(lib, /<div class="library-grid">/);
   assert.match(lib, /<article class="library-card">/);
   assert.match(lib, /data-lib-add/);
@@ -3317,17 +3339,19 @@ async function firewallInteractionFixture() {
     return nodes.get(id);
   };
   const content = { innerHTML: '', querySelector: node };
-  const box = sandbox({ content, me: { is_admin: true }, icon: () => '', esc: String, empty: text => text,
+  const box = sandbox({ content, me: { is_admin: true }, location: { hash: '#firewall' }, icon: () => '', esc: String, empty: text => text,
     window: { mountIPBlocklist: () => () => {} }, toast: message => notices.push(message),
     api: url => {
       if (url === '/security/ip-blocklist') return Promise.resolve({ items: [] });
       return new Promise((resolve, reject) => requests.push({ url, resolve, reject }));
     } });
+  vm.runInContext(section('function activityTime(', '// Capture image errors'), box);
   vm.runInContext(section('const FIREWALL_PAGE_SIZE =', '// 设置页 = 只读服务设置'), box);
   const ready = box.pageFirewall();
   requests[0].resolve({ events: [{ name: 'initial', ip: '192.0.2.1' }], total: 80 });
-  requests[1].resolve({ items: [{ movie_title: 'initial' }], total: 80 });
+  requests[1].resolve({ items: [{ movie_id: 7, movie_title: 'initial', has_poster: true }], total: 80 });
   await ready;
+  assert.match(node('#firewall-play-body').innerHTML, /\/emby\/Items\/7\/Images\/Primary\?maxWidth=80/);
   const step = kind => node(`#firewall-${kind}-body`).handlers.click({ target: {
     closest: selector => selector.includes('data-page-step') ? { disabled: false, dataset: { pageStep: '1' } } : null
   } });
@@ -3393,6 +3417,26 @@ for (const kind of ['login', 'play']) {
     });
   }
 }
+
+test('播放记录翻页失败在本栏提示，保留上一页并可重试', async () => {
+  const env = await firewallInteractionFixture();
+  const body = env.node('#firewall-play-body'), error = env.node('#firewall-play-error');
+  const next = env.step('play');
+  env.requests[2].reject(Error('服务暂不可用'));
+  await next;
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /服务暂不可用/);
+  assert.equal(env.node('#firewall-login-error').hidden, true);
+  assert.match(body.innerHTML, /第 1 \/ 4 页/);
+  const retry = env.step('play');
+  assert.match(env.requests[3].url, /start=20/);
+  env.requests[3].resolve({ items: [{ movie_id: 7, last_kind: 'start', last_at: '2026-11-15T09:12:33Z' }], total: 80 });
+  await retry;
+  assert.equal(error.hidden, true);
+  assert.match(body.innerHTML, /第 2 \/ 4 页/);
+  assert.match(body.innerHTML, /开始播放/);
+  assert.match(body.innerHTML, /2026-11-15 09:12:33 UTC/);
+});
 
 test('防火墙清除筛选同步清空控件，重新应用不恢复旧 IP/结果', async () => {
   const env = await firewallInteractionFixture();

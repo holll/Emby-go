@@ -24,7 +24,7 @@ Emby 前端是压缩过的 AMD 模块，引用时给到页面/脚本级位置即
 | 概览显示正在播放的会话（谁、在播什么、播到哪） | `dashboard.html` 会话区 | `sessionsPanel()` + `GET /Sessions`（10 秒轮询，切页自停） |
 | 详情背景图回退：Backdrop → Thumb → Primary | `itemdetails.html` 背景链 | `emby.js` `backdropKind` |
 | 卡片操作收进悬浮菜单，右键唤起同一份菜单 | `librarybrowser` 卡片模板（hover FAB、右键菜单） | `app.js` `openCardMenu`：`[data-more]` 按钮与 `#wall` 右键共用一份菜单，支持方向键/Esc/焦点归还 |
-| 概览显示最近播放活动（用户、影片、次数、UTC 时间），入口到完整记录 | `dashboard.html`「用户活动」limit 7 | `app.js activityPanel` + `#overview-activity`，数据走 `/api/admin/playback-events` |
+| 概览显示最近播放活动（影片封面、用户、影片、次数、UTC 时间），入口到同样显示封面的完整记录 | `dashboard.html`「用户活动」limit 7 | `app.js activityPanel` + `#overview-activity`，数据走 `/api/admin/playback-events` |
 | 媒体墙布局引擎：海报/海报卡片/缩略图/缩略图卡片/列表，偏好存浏览器本地、不进 URL | `librarybrowser.js showLayoutMenu`（List/Poster/PosterCard/Thumb/ThumbCard） | `app.js WALL_LAYOUT_TEXT` + `wallCard(item, layout)` + `repaintWall` + `#item-layout`，localStorage `emby_wall_layout` |
 | 筛选按「播放状态」「收藏」两个维度同时生效，URL 与气泡可回显 | `filtermenu`/`filterdialog` 多选，`Filters` 逗号列表（AND） | `app.js` 的 `status`/`favorite` 参数 + `wallEmbyQuery` 拼 `Filters=IsFavorite,IsPlayed` |
 | 概览显示运行中的任务（类型、已运行时长、查看跳转） | `dashboard.html` 的「运行中任务」区 | `app.js tasksPanel` + `#overview-tasks`，数据走 `/api/admin/tasks` 的实时并集 |
@@ -48,7 +48,7 @@ Emby 前端是压缩过的 AMD 模块，引用时给到页面/脚本级位置即
 - **总览布局**：默认打开「现场」，并用同一行标签切换「媒体」「趋势」「服务」。只改变显示区，不重启各组轮询；
   继续保留窗口和图表选择。趋势图按总览内容宽度决定单图切换或双图并排，数据表保持独立折叠区。
 - **活动流**：只聚合播放记录摘要（同用户同影片合并），没有 Emby 的告警、新闻、设备活动流；
-  「现场」默认显示前三条，可展开剩余摘要。首页保持只读，时间按 UTC 原文显示，完整记录在防火墙页。
+  「现场」默认显示前三条，可展开剩余摘要。首页保持只读，时间按 UTC 显示。「全部记录」通过 `#activity` 直达防火墙的播放记录，侧栏 `#firewall` 仍默认打开 IP 黑名单。
 - **布局引擎**：只做 Emby 的五个视图（Poster/PosterCard/Thumb/ThumbCard/List），不复制六种布局之外的
   自适应密度；偏好只存浏览器 localStorage（换设备不同步），排序/筛选仍走 URL 以便分享。
 - **运行中任务**：Emby 靠 websocket 增量推进度；这里按 10 秒轮询刷新，进度只显示已运行时长，
