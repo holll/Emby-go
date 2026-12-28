@@ -146,7 +146,13 @@ func nativeRestartPlaybackSnapshot(t *testing.T, path string) map[string]string 
 	}
 	result := make(map[string]string)
 	for _, table := range []string{"playback_sessions", "playback_events", "userdata", "sqlite_sequence", "kv"} {
-		rows, err := db.Query("SELECT * FROM " + table + " ORDER BY rowid")
+		query := "SELECT * FROM " + table + " ORDER BY rowid"
+		if table == "kv" {
+			// features:ready is a derived index marker. A restarted process may
+			// finish rebuilding it after readiness without changing playback state.
+			query = "SELECT * FROM kv WHERE key != 'features:ready' ORDER BY rowid"
+		}
+		rows, err := db.Query(query)
 		if err != nil {
 			t.Fatal(err)
 		}

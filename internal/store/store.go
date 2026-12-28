@@ -700,6 +700,12 @@ func (s *Store) ensureFeatures() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	// 空库没有需要回填的倒排特征，也不必写 features:ready。
+	// Open 会在后台启动此函数；跳过这次无意义写事务，避免调用方
+	// 紧接着创建媒体库时与 AddLibrary 竞争 SQLite 写锁。
+	if len(ids) == 0 {
+		return nil
+	}
 	// 分批提交：每部一个事务在大库上要跑十几秒，整库一个事务又会长时间占着写锁，
 	// 与前台写入（扫描/刮削）撞上就是 SQLITE_BUSY。200 部一批把写锁窗口压到百毫秒级。
 	s.featuresTotal.Store(int64(len(ids)))
