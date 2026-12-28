@@ -336,6 +336,13 @@ func (a *App) adminScanTaskStatus(c *gin.Context) {
 				CreatedAt: rec.CreatedAt, StartedAt: rec.StartedAt, FinishedAt: rec.FinishedAt,
 				Error: rec.Error,
 			}
+			if rec.Type == "probe" && json.Valid([]byte(rec.ResultJSON)) {
+				c.JSON(http.StatusOK, struct {
+					asyncScanTask
+					Result json.RawMessage `json:"result"`
+				}{task, json.RawMessage(rec.ResultJSON)})
+				return
+			}
 			if rec.ResultJSON != "" {
 				var result scanner.Result
 				if json.Unmarshal([]byte(rec.ResultJSON), &result) == nil {

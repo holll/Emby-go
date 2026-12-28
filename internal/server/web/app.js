@@ -2830,10 +2830,29 @@ function taskResultText(result) {
   return text.length > 120 ? text.slice(0, 117) + '…' : text;
 }
 
+function taskState(item) {
+  const badge = `<span class="badge ${esc(item.status)}">${esc(RUN_STATUS_TEXT[item.status] || item.status)}</span>`;
+  const probe = item.type === 'probe';
+  const live = item.progress;
+  const progress = live || (probe && item.result?.total > 0 ? item.result : null);
+  if (!progress) return badge;
+
+  const { done, total, library_index, libraries, cancelled, aborted } = progress;
+  const scope = library_index ? `媒体库 ${library_index} / ${libraries} · ` : '';
+  const count = total > 0
+    ? `${cancelled || aborted ? '中止时已处理' : '已处理'} ${done} / ${total}${probe ? ' 个文件' : ''}`
+    : '正在统计总数…';
+  const label = libraries ? '当前媒体库扫描进度' : '本轮处理进度';
+  return `<div class="task-state">${badge}<div class="task-state-progress">
+    <span>${esc(scope + count)}</span>
+    ${live && total > 0 ? `<progress class="task-progress-fill" value="${esc(done)}" max="${esc(total)}" aria-label="${label}"></progress>` : ''}
+  </div></div>`;
+}
+
 async function pageTasks() {
   const gen = pageGen;
   stopTasksPolling();
-  let items = [], running = false, historyError = false;
+  let items = [], running = false, historyError = false, loading = false;
 
   content.innerHTML = `
     <section class="panel task-records">
@@ -2864,7 +2883,7 @@ async function pageTasks() {
             <tr>
               <td class="mono" data-label="ID">${esc(String(item.id))}</td>
               <td data-label="类型">${esc(TASK_TYPE_TEXT[item.type] || item.type || '未知任务')}</td>
-              <td data-label="状态"><span class="badge ${esc(item.status)}">${esc(RUN_STATUS_TEXT[item.status] || item.status)}</span></td>
+              <td data-label="状态">${taskState(item)}</td>
               <td class="mono" data-label="开始时间">${esc(fmtTime(item.started_at))}</td>
               <td class="mono" data-label="结束时间">${esc(fmtTime(item.ended_at))}</td>
               <td data-label="结果">${esc(taskResultText(item.result))}${item.result?.library_results?.length ? `<details><summary>按媒体库查看</summary>${scanLibrarySummary(item.result.library_results)}</details>` : ''}</td>
@@ -2876,6 +2895,9 @@ async function pageTasks() {
   }
 
   async function load() {
+    if (loading) return;
+    stopTasksPolling();
+    loading = true;
     try {
       const data = await api('/tasks');
       if (!current()) return;
@@ -2888,6 +2910,8 @@ async function pageTasks() {
       const box = document.querySelector('#task-table');
       if (box) box.innerHTML = `<p role="alert">${esc(error.message || '读取任务失败')}</p>`;
       return;
+    } finally {
+      loading = false;
     }
     if (current() && running) tasksPoll = setTimeout(() => { void load(); }, 5000);
   }

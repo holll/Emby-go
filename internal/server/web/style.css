@@ -1507,6 +1507,8 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 .firewall-panel[hidden] { display: none; }
 .task-records .panel-head, .task-records .panel-actions, .firewall-audit .panel-head { flex-wrap: wrap; }
 .task-table td:is([data-label="结果"], [data-label="错误"]), .audit-table td { overflow-wrap: anywhere; }
+.task-state { display: inline-grid; justify-items: start; gap: var(--space-8); vertical-align: top; }
+.task-state-progress { display: grid; gap: var(--space-4); min-inline-size: 96px; font-size: var(--text-12); color: var(--muted); font-variant-numeric: tabular-nums; }
 .playback-movie { display: flex; align-items: center; gap: var(--space-12); font-size: var(--text-14); }
 #firewall-panel-play .panel-head { gap: var(--space-8); }
 #firewall-panel-play .hint { margin-block-start: var(--space-4); }

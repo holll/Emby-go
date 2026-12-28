@@ -35,7 +35,7 @@ func applyMigration19(tx *sql.Tx) error {
 	return nil
 }
 
-// TaskRecord 是一行任务摘要。ResultJSON 仅扫描类任务写入。
+// TaskRecord 是一行任务摘要。ResultJSON 保存执行器提供的终态摘要。
 type TaskRecord struct {
 	ID         int64
 	Type       string

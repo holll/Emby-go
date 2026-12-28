@@ -305,8 +305,9 @@ type nfoCacheEntry struct {
 	stale         bool
 	sourceChanged bool
 	streams       []gin.H
-	size          int64 // NFO <fileinfo><size>：媒体文件字节数（探测写入）
-	probed        bool  // NFO 里有可用的 <streamdetails>（详情页「是否已探测」）
+	size          int64 // 媒体文件字节数（探测写入）
+	bitrate       int64 // 旁文件保存的容器总码率，NFO 没有此字段
+	probed        bool  // 有可用的探测流信息
 	ts            time.Time
 	neg           bool
 }

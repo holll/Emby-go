@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -68,6 +69,7 @@ type probeStatus struct {
 	RefreshFailed int      `json:"refresh_failed,omitempty"` // 保存后未确认版本刷新的媒体库数，不计入逐文件失败。
 
 	// 以下为内部状态，不对外输出。
+	taskID              int64
 	consecutiveFailures int `json:"-"` // 连续失败计数，成功即归零
 	failureLogged       int `json:"-"` // 已完整输出日志的失败条数（限流用）
 }
@@ -82,13 +84,13 @@ type probeRequest struct {
 
 // probeTarget 一个待探测的媒体文件（一个 .strm）。
 //
-// 探测单位是「文件」而不是「影片」：分集影片（CD1/CD2…）的每个分段各有自己的
-// .strm，必须逐个探测并各自留下 mediainfo.json，否则 CD2 之后的分段永远没有媒体信息。
+// 探测单位是文件：CD 分段和备用版本都要保存各自的 mediainfo.json。
 type probeTarget struct {
-	Movie   store.Movie
-	Path    string // .strm 路径
-	Primary bool   // 主文件：探测结果同时写入影片 NFO
-	Index   int    // 分段序号（1 为主文件，2..n 对应 AdditionalParts）
+	Movie       store.Movie
+	Path        string // .strm 路径
+	Primary     bool   // 主文件：探测结果同时写入影片 NFO
+	Index       int    // 文件序号：主文件、分段、备用版本
+	VersionName string // 非空表示备用版本，而非 CD 分段
 }
 
 // label 返回用于进度与失败信息展示的名称。
@@ -96,16 +98,26 @@ func (t probeTarget) label() string {
 	if t.Primary {
 		return t.Movie.DisplayTitle()
 	}
+	if t.VersionName != "" {
+		return t.Movie.DisplayTitle() + " - " + t.VersionName
+	}
 	return t.Movie.DisplayTitle() + " - 第 " + strconv.Itoa(t.Index) + " 段"
 }
 
-// probeTargets 把影片列表展开成待探测文件列表：主文件 + 全部分段。
+// probeTargets 把影片列表展开成待探测文件列表：主文件、分段、备用版本。
 func probeTargets(movies []store.Movie) []probeTarget {
 	out := make([]probeTarget, 0, len(movies))
 	for _, movie := range movies {
 		out = append(out, probeTarget{Movie: movie, Path: movie.SourcePath, Primary: true, Index: 1})
 		for i, part := range movie.AdditionalParts {
 			out = append(out, probeTarget{Movie: movie, Path: part, Index: i + 2})
+		}
+		for i, version := range movie.AlternateVersions {
+			name := version.Name
+			if name == "" {
+				name = "无后缀版本" // 后加入的无标锚点也可能是备用版本。
+			}
+			out = append(out, probeTarget{Movie: movie, Path: version.Path, Index: len(movie.AdditionalParts) + i + 2, VersionName: name})
 		}
 	}
 	return out
@@ -149,7 +161,7 @@ func (a *App) prepareProbe(req probeRequest) (probePlan, error) {
 	if err != nil {
 		return probePlan{}, err
 	}
-	// 展开成文件级任务：分集影片的每个分段 .strm 都要各自探测。
+	// 展开成文件级任务：分段和备用版本都各自探测。
 	targets := probeTargets(movies)
 	// 先判断这一趟有没有活，再自检 ffprobe。空库/空筛选配上一台没装 ffmpeg 的
 	// 机器时，把「环境缺失」报成任务失败没有信息量：真正该走的是「没有可探测的
@@ -318,7 +330,7 @@ func (a *App) adminProbeMediaItem(c *gin.Context) {
 	defer cancel()
 
 	// 单条探测是管理端对某一片的显式动作，语义就是「现在重新探测」，
-	// 因此不看缓存、直接联网；分集影片的全部 .strm 一并刷新。
+	// 因此不看缓存、直接联网；分段和备用版本一并刷新。
 	targets := probeTargets([]store.Movie{movie})
 	files := make([]gin.H, 0, len(targets))
 	var firstInfo probe.Info
@@ -355,13 +367,24 @@ func (a *App) adminProbeMediaItem(c *gin.Context) {
 			}
 			firstInfo = result.Info
 		}
-		// 缓存写入失败不视为探测失败：NFO 已带版本与直链，去重不受影响。
+		kind := "part"
+		if item.Primary {
+			kind = "primary"
+		} else if item.VersionName != "" {
+			kind = "version"
+		}
 		if err = saveMediaInfo(item.Path, url, hash, result.Raw); err != nil {
+			if !item.Primary {
+				failures = append(failures, item.label()+"：写入媒体信息旁文件失败")
+				finish("failed", "MEDIAINFO_WRITE_FAILED")
+				continue
+			}
+			// 主文件的 NFO 已保存，旁文件写入失败不撤销结果。
 			slog.Warn("写入 mediainfo.json 失败", "path", item.Path, "error", err)
 		}
 		finish("success", "PROBED")
 		files = append(files, gin.H{
-			"kind":           map[bool]string{true: "primary", false: "part"}[item.Primary],
+			"kind":           kind,
 			"index":          item.Index,
 			"path":           item.Path,
 			"mediainfo_path": mediaInfoPath(item.Path),
@@ -439,9 +462,10 @@ func (a *App) runProbe(taskID int64, ffprobe string, targets []probeTarget, only
 	// 此后扫库/刮削/探测全部被拒，只能重启进程。
 	// 位置在 probeTaskMu 之外，锁顺序仍是「任务锁 → nfoGate」。
 	defer a.releaseNFO("probe")
-	a.probeTaskMu.RLock()
+	a.probeTaskMu.Lock()
+	a.probeStatus.taskID = taskID
 	ctx := a.probeCtx
-	a.probeTaskMu.RUnlock()
+	a.probeTaskMu.Unlock()
 	if ctx == nil {
 		ctx = a.rootCtx
 	}
@@ -527,7 +551,12 @@ func (a *App) runProbe(taskID int64, ffprobe string, targets []probeTarget, only
 		result = errors.New("连续失败过多已中止")
 	}
 	result = errors.Join(result, refreshErr)
-	a.finishTask(taskID, result)
+	// Persist counters only; failure samples stay on the live probe endpoint.
+	summary, _ := json.Marshal(gin.H{
+		"done": done, "total": len(targets), "success": success, "skipped": skipped, "failed": failed,
+		"cancelled": cancelled, "aborted": aborted,
+	})
+	a.finishTaskWithResult(taskID, result, string(summary))
 	// 失败首因与耗时进同一条汇总日志：用户反馈「只有已开始/已结束」，
 	// 而原因原本散在另一条 warn 里，日志只看结束行时完全不知道失败长什么样。
 	samples := a.probeFailureSamples()
@@ -633,10 +662,13 @@ func (a *App) probeOne(ctx context.Context, taskID int64, ffprobe string, target
 			return
 		}
 	}
-	// mediainfo.json 是辅助缓存：写不进去只损失「本地回填」能力，
-	// 去重仍由 NFO 标记（主文件）保证，不该因此把已成功的探测判为失败。
 	if err := saveMediaInfo(target.Path, url, hash, result.Raw); err != nil {
-		slog.Warn("写入 mediainfo.json 失败（不影响去重，仅失去本地回填）", "path", target.Path, "error", err)
+		if !target.Primary {
+			// 旁文件是分段和备用版本唯一的探测产物。
+			outcome = probeOutcome{Status: "failed", SafeErrorCode: "MEDIAINFO_WRITE_FAILED", Detail: "写入媒体信息旁文件失败"}
+			return
+		}
+		slog.Warn("写入 mediainfo.json 失败（主文件 NFO 已保存）", "path", target.Path, "error", err)
 	}
 	touched <- movie.LibraryID
 	outcome = probeOutcome{Status: "success", SafeErrorCode: "PROBED"}
@@ -725,12 +757,17 @@ func (a *App) emitProbeProgress(taskID int64, target probeTarget, status, safeCo
 			display = number
 		}
 	}
-	if !target.Primary {
+	position := slog.Int("part", target.Index)
+	if target.VersionName != "" {
+		name := cleanProbeLabel(target.VersionName, 48)
+		display += "（" + name + "）"
+		position = slog.String("version", name)
+	} else if !target.Primary {
 		display += "（CD" + strconv.Itoa(target.Index) + "）"
 	}
 	slog.Info(fmt.Sprintf("媒体信息探测[%d/%d]，当前%s", done, total, display),
 		"task_id", taskID, "item_id", target.Movie.ID, "number", number,
-		"part", target.Index, "status", status, "done", done, "total", total)
+		position, "status", status, "done", done, "total", total)
 	if status == "failed" && safeCode != "" {
 		slog.Info("媒体信息探测失败分类", "task_id", taskID, "item_id", target.Movie.ID, "safe_error", safeCode)
 	}

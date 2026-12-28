@@ -46,6 +46,7 @@ type scrapeStatus struct {
 	Cancelled          bool     `json:"cancelled"`
 	IndexRefreshFailed bool     `json:"index_refresh_failed,omitempty"`
 	Failures           []string `json:"failures,omitempty"` // 失败/待确认样例，限流留存
+	taskID             int64
 }
 
 const maxScrapeFailureSamples = 20
@@ -373,8 +374,16 @@ func (a *App) executeScrape(cfg scraper.Config, opts scraper.RunOptions) error {
 	return a.executeScrapeTask(cfg, opts, a.startTask("scrape"))
 }
 
+// bindScrapeTask associates the shared executor snapshot with this run's record.
+func (a *App) bindScrapeTask(taskID int64) {
+	a.scrapeTaskMu.Lock()
+	a.scrapeStatus.taskID = taskID
+	a.scrapeTaskMu.Unlock()
+}
+
 func (a *App) executeScrapeTask(cfg scraper.Config, opts scraper.RunOptions, taskID int64) (err error) {
 	defer func() { a.endScrape(err) }()
+	a.bindScrapeTask(taskID)
 	started := time.Now()
 	refreshFailed := false
 	opts.OnProgress = a.updateScrapeProgress
@@ -512,6 +521,7 @@ func (a *App) executeScrapeAvatars(cfg scraper.Config, libraryID int64, limit in
 	started := time.Now()
 	scope := fmt.Sprintf("library_id=%d limit=%d", libraryID, limit)
 	taskID := a.startTask("scrape_avatars")
+	a.bindScrapeTask(taskID)
 	progress, err := scraper.New(cfg, a.db).RunAvatars(a.scrapeContext(), libraryID, limit,
 		a.updateScrapeProgress, func(result scraper.AvatarResult) {
 			if result.Status != scraper.StatusSuccess {

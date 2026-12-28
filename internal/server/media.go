@@ -841,8 +841,7 @@ func (a *App) playbackSources(m store.Movie, rawID, defaultPath, requested strin
 func (a *App) mediaSourceFor(m store.Movie, sourceID, mediaSourceID, sourcePath, displayName, container string, c *gin.Context) gin.H {
 	stream := streamURL(sourceID)
 	directStream := authenticatedStreamURL(stream+"?MediaSourceId="+mediaSourceID+"&Static=true", requestToken(c))
-	// 主文件取 NFO 的 streamdetails，分段取它自己的 mediainfo.json；
-	// 两者都没有时才给通用视频轨。
+	// 影片主源沿用 NFO 兼容信息；分段和备用版本使用各自的探测结果。
 	entry := a.sourceMediaInfo(m, sourcePath)
 	streams, size := entry.streams, entry.size
 	runtime := m.RuntimeSeconds
@@ -894,9 +893,13 @@ func (a *App) mediaSourceFor(m store.Movie, sourceID, mediaSourceID, sourcePath,
 		"RequiredHttpHeaders":   gin.H{},
 		"ReadAtNativeFramerate": false,
 	}
-	// MediaSourceInfo.Bitrate 是容器总码率：由各轨码率相加得到（NFO 不单存总码率）。
-	if total := streamsBitrate(streams); total > 0 {
-		source["Bitrate"] = total
+	// 旁文件的容器总码率优先；NFO 或缺少容器码率时沿用各轨相加的兼容值。
+	bitrate := entry.bitrate
+	if bitrate <= 0 {
+		bitrate = streamsBitrate(streams)
+	}
+	if bitrate > 0 {
+		source["Bitrate"] = bitrate
 	}
 	// Size 来自探测写入 NFO 的 <fileinfo><size>；未探测过的条目无从得知，故缺省。
 	if size > 0 {
@@ -1094,50 +1097,30 @@ func streamsBitrate(streams []gin.H) int64 {
 	return total
 }
 
-// streamsFor 返回指定 .strm 的流信息与体积。
-//
-// 主文件读影片 NFO（Emby/Kodi 的约定位置）；分段读它自己的 mediainfo.json——
-// 一个 NFO 只能描述主文件，分段的技术参数只可能存在于各自的探测缓存里。
-// 分段没有自己的有效缓存时只返回通用轨，不借用主文件技术参数。
+// sourceMediaInfo reads independent probe data for each playable source. The
+// unmarked anchor preserves legacy NFO support, including when a marked member
+// remains the default after the anchor was added later.
 func (a *App) sourceMediaInfo(m store.Movie, strmPath string) nfoCacheEntry {
+	isAnchor := m.VersionGroupKey != "" && strmPath == versionAnchorPath(m)
+	if strmPath == "" || strmPath == m.SourcePath && (m.VersionGroupKey == "" || isAnchor) {
+		return a.nfoEntryForSource(m, strmPath)
+	}
+	file, ok, changed := readMediaInfoFile(strmPath)
+	if ok {
+		if info, err := infoFromMediaInfo(file); err == nil {
+			streams := buildStreams(streamDetailsFromProbe(info))
+			if len(streams) > 0 {
+				return nfoCacheEntry{streams: streams, size: info.SizeBytes, runtime: info.DurationSeconds, bitrate: info.Bitrate, probed: true}
+			}
+		}
+	}
+	if isAnchor {
+		return a.nfoEntryForSource(m, strmPath)
+	}
 	if m.VersionGroupKey != "" {
-		if strmPath == "" || strmPath == versionAnchorPath(m) {
-			return a.nfoEntryForSource(m, strmPath)
+		if entry, matched := a.probeMatchedNFO(m, strmPath); matched {
+			return entry
 		}
-		return a.versionSourceMediaInfo(m, strmPath)
-	}
-	if strmPath == "" || strmPath == m.SourcePath {
-		return a.nfoEntry(m)
-	}
-	file, ok, changed := readMediaInfoFile(strmPath)
-	if ok {
-		if info, err := infoFromMediaInfo(file); err == nil {
-			streams := buildStreams(streamDetailsFromProbe(info))
-			if len(streams) > 0 {
-				return nfoCacheEntry{streams: streams, size: info.SizeBytes, runtime: info.DurationSeconds, probed: true}
-			}
-		}
-	}
-	return nfoCacheEntry{streams: genericVideoStream(), stale: true, sourceChanged: changed}
-}
-
-// versionSourceMediaInfo resolves technical metadata for a recognized
-// C/UC/U or "<folder> - <label>" member. A shared NFO describes the unmarked
-// anchor unless its probe binding matches this member, so such members prefer
-// their own mediainfo.json, then a probe-matched NFO, and otherwise expose a
-// generic stream instead of borrowing another version's technical data.
-func (a *App) versionSourceMediaInfo(m store.Movie, strmPath string) nfoCacheEntry {
-	file, ok, changed := readMediaInfoFile(strmPath)
-	if ok {
-		if info, err := infoFromMediaInfo(file); err == nil {
-			streams := buildStreams(streamDetailsFromProbe(info))
-			if len(streams) > 0 {
-				return nfoCacheEntry{streams: streams, size: info.SizeBytes, runtime: info.DurationSeconds, probed: true}
-			}
-		}
-	}
-	if entry, matched := a.probeMatchedNFO(m, strmPath); matched {
-		return entry
 	}
 	return nfoCacheEntry{streams: genericVideoStream(), stale: true, sourceChanged: changed}
 }

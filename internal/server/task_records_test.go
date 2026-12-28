@@ -144,3 +144,54 @@ func TestTaskListIncludesResultSummary(t *testing.T) {
 	}
 	t.Fatalf("task %d missing from list", id)
 }
+
+func TestTaskListMatchesProbeProgressByRun(t *testing.T) {
+	app, ts, token := asyncScanFixture(t)
+	old := app.startTask("probe")
+	if err := app.beginProbe(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.runProbe(old, "", []probeTarget{{Path: t.TempDir() + "/missing.strm", Index: 1}}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	id := app.startTask("probe")
+	if err := app.beginProbe(4); err != nil {
+		t.Fatal(err)
+	}
+	app.probeTaskMu.Lock()
+	app.probeStatus.taskID = id
+	app.probeTaskMu.Unlock()
+	app.completeProbe(id, probeTarget{Index: 1}, probeOutcome{Status: "success"})
+	app.completeProbe(id, probeTarget{Index: 2}, probeOutcome{Status: "skipped"})
+	app.completeProbe(id, probeTarget{Index: 3}, probeOutcome{Status: "cancelled"})
+
+	resp, raw := embyRaw(t, ts, http.MethodGet, "/api/admin/tasks", token, "")
+	var list struct {
+		Items   []task `json:"items"`
+		Running bool   `json:"running"`
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &list) != nil || !list.Running || len(list.Items) < 2 {
+		t.Fatalf("tasks status %d: %s", resp.StatusCode, raw)
+	}
+	current, previous := list.Items[0], list.Items[1]
+	if current.ID != id || current.Progress == nil || *current.Progress != (taskProgress{Done: 2, Total: 4}) || current.Result != nil {
+		t.Fatalf("wrong progress for current run: %+v", current)
+	}
+	var summary map[string]any
+	if previous.ID != old || previous.Progress != nil || json.Unmarshal(previous.Result, &summary) != nil {
+		t.Fatalf("incorrect previous run: %+v", previous)
+	}
+	if summary["done"] != float64(1) || summary["total"] != float64(1) || summary["failed"] != float64(1) || len(summary) != 7 {
+		t.Fatalf("unexpected persisted probe summary: %s", previous.Result)
+	}
+	detail, body := embyRaw(t, ts, http.MethodGet, "/api/admin/tasks/"+strconv.FormatInt(old, 10), token, "")
+	var result struct {
+		Result json.RawMessage `json:"result"`
+	}
+	if detail.StatusCode != http.StatusOK || json.Unmarshal(body, &result) != nil || string(result.Result) != string(previous.Result) {
+		t.Fatalf("probe detail result differs from list: %s", body)
+	}
+	app.probeCancel()
+	app.releaseNFO("probe")
+}

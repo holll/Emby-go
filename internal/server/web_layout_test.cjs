@@ -183,7 +183,7 @@ async function browser(t) {
       else if(p.endsWith('/playback-events'))data={total:(window.__playbackEvents||[]).length,items:window.__playbackEvents||[]};
       else if(p.endsWith('/probe'))data={items:[{method:'GET',path:'/Items/123/[redacted:123456789abc]',created_at:'2026-10-29'}]};
       else if(p.endsWith('/logs/disk')){const id=++__logID;data={items:[{id:String(id),time:'2026-10-29T12:00:00Z',level:'info',message:'auto-log-'+id}],next_after:String(id),next_before:'',has_more:false};}
-      else if(p.endsWith('/tasks'))data={items:window.__taskItems||[]};
+      else if(p.endsWith('/tasks')){const items=window.__taskItems||[];data={items,running:items.some(item=>item.status==='running'||item.status==='queued')};}
       else if(p.endsWith('/logs'))data={items:[]};
       else if(p.endsWith('/status'))data={running:false};
       else if(p.endsWith('/log/settings'))data={retention_days:7,config_etag:'fixture'};
@@ -1850,6 +1850,49 @@ test('详情抽屉：窄屏下元数据、演员与媒体流表格都不溢出',
   assert.equal(wideParams.btn, 'none', '宽屏不显示展开按钮');
   for (const display of wide.rows) assert.equal(display, 'table-row', '宽屏每条流仍是表格行');
   await evaluate(`closeDetail()`);
+});
+
+test('任务中心状态栏显示文件进度、媒体库范围和探测终态', { timeout: 60000 }, async t => {
+  if (!available(t)) return;
+  const { call, evaluate } = await browser(t);
+  await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await evaluate(`(async()=>{
+    window.__taskItems=[
+      {id:5,type:'probe',status:'running',progress:{done:37,total:120}},
+      {id:4,type:'scan',status:'running',progress:{done:8,total:12,library_index:2,libraries:3}},
+      {id:3,type:'translate',status:'running',progress:{done:0,total:0}},
+      {id:2,type:'probe',status:'success',result:{done:3,total:3,success:2,skipped:1,failed:0}},
+      {id:1,type:'probe',status:'interrupted'}
+    ];
+    await page('tasks');
+  })()`);
+  const states = `Array.from(document.querySelectorAll('.task-table tbody td[data-label="状态"]'), td => ({
+    text: td.innerText.replace(/\\s+/g, ' ').trim(),
+    meter: Array.from(td.querySelectorAll('progress'), p => [p.value, p.max, p.getAttribute('aria-label')])
+  }))`;
+  const expected = [
+    { text: '进行中 已处理 37 / 120 个文件', meter: [[37, 120, '本轮处理进度']] },
+    { text: '进行中 媒体库 2 / 3 · 已处理 8 / 12', meter: [[8, 12, '当前媒体库扫描进度']] },
+    { text: '进行中 正在统计总数…', meter: [] },
+    { text: '成功 已处理 3 / 3 个文件', meter: [] },
+    { text: '进程重启中断', meter: [] },
+  ];
+  assert.deepEqual(await evaluate(states), expected);
+  await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 844, deviceScaleFactor: 1, mobile: true });
+  assert.deepEqual(await evaluate(states), expected);
+  assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.task-table progress')].every(p => p.getBoundingClientRect().right <= innerWidth)`), true);
+
+  // Do not click refresh: the active task poll must replace live counters with the terminal summary.
+  await evaluate(`window.__taskItems = [{id:5,type:'probe',status:'failed',result:{done:39,total:120,success:30,skipped:2,failed:7,aborted:true}}]`);
+  await evaluate(`(async()=>{
+    const until=performance.now()+9000;
+    while(!document.querySelector('.task-table')?.innerText.includes('中止时已处理 39 / 120 个文件')) {
+      if(performance.now()>until) throw Error('未轮询到探测终态');
+      await new Promise(resolve=>setTimeout(resolve,30));
+    }
+  })()`);
+  assert.deepEqual(await evaluate(states), [{ text: '失败 中止时已处理 39 / 120 个文件', meter: [] }]);
+  assert.match(await evaluate(`document.querySelector('.task-table td[data-label="结果"]').innerText`), /成功 30 · 失败 7 · 跳过 2/);
 });
 
 test('设置页与任务中心：窄屏表格卡片化后可读、不横向溢出', { timeout: 90000 }, async t => {

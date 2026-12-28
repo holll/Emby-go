@@ -29,6 +29,7 @@ type task struct {
 	EndedAt   string          `json:"ended_at,omitempty"`
 	Error     string          `json:"error,omitempty"`
 	Result    json.RawMessage `json:"result,omitempty"`
+	Progress  *taskProgress   `json:"progress,omitempty"`
 }
 
 func (a *App) adminLibraries(c *gin.Context) {
@@ -1088,12 +1089,14 @@ func (a *App) adminTasks(c *gin.Context) {
 	if len(merged) > 100 {
 		merged = merged[:100]
 	}
+	active := a.activeTaskProgress()
 	running := false
-	for _, item := range merged {
-		if item.Status == "running" || item.Status == "queued" {
-			running = true
-			break
+	for i := range merged {
+		item := &merged[i]
+		if item.Status == "running" {
+			item.Progress = active[item.ID]
 		}
+		running = running || item.Status == "running" || item.Status == "queued"
 	}
 	c.JSON(200, gin.H{"items": merged, "running": running, "history_error": err != nil})
 }

@@ -1165,11 +1165,10 @@ func (s *Store) SearchAdmin(q AdminQuery) ([]Movie, int, error) {
 // 探测结果写回 NFO，没有 NFO 的条目（pending）不在其职责范围内——写入 NFO 会让
 // 下次扫库把它误判为 success，破坏「扫描只负责入库」的边界。
 //
-// 同时取出 additional_parts：分集影片的每个分段都有自己的 .strm，
-// 需要逐个探测、各自留下 mediainfo.json，故调用方要能枚举出全部分段文件。
+// 同时取出分段和备用版本：每个 .strm 都需要独立探测并保存自己的技术参数。
 // status 为空表示不限状态；limit<=0 表示不限条数。
 func (s *Store) MoviesForProbe(libraryID int64, status string, limit int) ([]Movie, error) {
-	query := "SELECT id,library_id,nfo_path,source_path,COALESCE(title,''),COALESCE(additional_parts,'[]') FROM movies WHERE COALESCE(nfo_path,'')<>''"
+	query := "SELECT id,library_id,nfo_path,source_path,COALESCE(title,''),COALESCE(additional_parts,'[]'),COALESCE(alternate_versions,'[]') FROM movies WHERE COALESCE(nfo_path,'')<>''"
 	args := []any{}
 	if libraryID > 0 {
 		query += " AND library_id=?"
@@ -1192,11 +1191,16 @@ func (s *Store) MoviesForProbe(libraryID int64, status string, limit int) ([]Mov
 	var out []Movie
 	for rows.Next() {
 		var m Movie
-		var parts string
-		if err := rows.Scan(&m.ID, &m.LibraryID, &m.NFOPath, &m.SourcePath, &m.Title, &parts); err != nil {
+		var parts, versions string
+		if err := rows.Scan(&m.ID, &m.LibraryID, &m.NFOPath, &m.SourcePath, &m.Title, &parts, &versions); err != nil {
 			return nil, err
 		}
 		m.AdditionalParts = parseStrings(parts)
+		if versions != "[]" && versions != "" {
+			if err := json.Unmarshal([]byte(versions), &m.AlternateVersions); err != nil {
+				return nil, fmt.Errorf("decode alternate_versions: %w", err)
+			}
+		}
 		if out == nil {
 			// P1-1：limit 就是本次最多可能返回的行数，一次性分配到位；首行才分配，
 			// 保持 0 行时返回 nil 切片（调用方按 nil 判断过"什么都不用做"）。
