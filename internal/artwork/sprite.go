@@ -547,9 +547,23 @@ func GenerateSprite(ctx context.Context, db *store.Store, req SpriteRequest, opt
 			m, e := readSpriteDisk(r, req.MovieID, old.Generation)
 			if e == nil && m.State == old {
 				if e = validateSpriteFiles(ctx, source, r, m); e == nil {
-					if e = migrateSpriteBIF(ctx, source, r, m); e != nil {
+					alias, aliasErr := source.prepareBIFSidecar(m, "", false)
+					if aliasErr != nil {
+						return res, aliasErr
+					}
+					committed := false
+					defer func() {
+						if finishErr := alias.finish(committed); finishErr != nil && err == nil {
+							err = finishErr
+						}
+					}()
+					if e = source.verify(ctx); e != nil {
 						return res, e
 					}
+					if e = alias.commit(); e != nil {
+						return res, e
+					}
+					committed = true
 					res.Skipped = true
 					res.Manifest = m.SpriteManifest
 					return res, nil
@@ -785,7 +799,7 @@ func GenerateSprite(ctx context.Context, db *store.Store, req SpriteRequest, opt
 	if !req.Overwrite && old.Revision > 0 {
 		previous, e := readSpriteDisk(r, req.MovieID, old.Generation)
 		if e == nil && previous.State == old && previous.NFOPath == source.movie.NFOPath {
-			if _, e = readSpriteBIFAsset(ctx, source, r, previous); e == nil {
+			if _, e = readSpriteBIFAsset(ctx, source, previous); e == nil {
 				oldHash = previous.BIFHash
 			}
 		}

@@ -126,62 +126,6 @@ func TestFtsSyncAndSearchSemantics(t *testing.T) {
 	}
 }
 
-// TestFtsMigrationReapplies verifies deleting ledger version 22 and
-// reopening rebuilds movies_fts + triggers and backfills existing rows.
-func TestFtsMigrationReapplies(t *testing.T) {
-	path := t.TempDir() + "/fts-reapply.db"
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lib, err := s.AddLibrary("AV", "/tmp/av")
-	if err != nil {
-		t.Fatal(err)
-	}
-	upsertFixtureMovie(t, s, lib.ID, Movie{
-		LibraryID: lib.ID, SourcePath: "/tmp/av/fts-reapply.strm", Status: "success",
-		Title: "Reapply Title", Number: "XYZ-1",
-	})
-	s.waitFeaturesReady()
-	if got := ftsSearchCount(t, s, "eapp"); got != 1 {
-		t.Fatalf("pre-drop Reapply: %d", got)
-	}
-	// Drop FTS objects + ledger row to simulate pre-22 database.
-	for _, stmt := range []string{
-		"DROP TRIGGER movies_fts_insert",
-		"DROP TRIGGER movies_fts_update",
-		"DROP TRIGGER movies_fts_delete",
-		"DROP TABLE movies_fts",
-		"DELETE FROM schema_migrations WHERE version=22",
-	} {
-		if _, err := s.db.Exec(stmt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s.Close()
-
-	reopened, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reopened.Close()
-	reopened.waitFeaturesReady()
-	if got := ftsSearchCount(t, reopened, "eapp"); got != 1 {
-		t.Fatalf("after reapply Reapply: %d", got)
-	}
-	// Writes after reapply keep FTS in sync via recreated triggers.
-	var id int64
-	if err := reopened.db.QueryRow("SELECT id FROM movies WHERE source_path='/tmp/av/fts-reapply.strm'").Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := reopened.db.Exec("UPDATE movies SET title='Reapplied' WHERE id=?", id); err != nil {
-		t.Fatal(err)
-	}
-	if got := ftsSearchCount(t, reopened, "ppli"); got != 1 {
-		t.Fatalf("after reapply update Reapplied: %d", got)
-	}
-}
-
 func ftsSearchCount(t *testing.T, s *Store, term string) int {
 	t.Helper()
 	var count int

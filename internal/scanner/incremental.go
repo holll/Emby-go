@@ -477,15 +477,6 @@ func enumerateGroupsContext(ctx context.Context, lib store.Library, artworkHints
 	return groups, nil
 }
 
-func hasValidRecord(records []recordPlan) bool {
-	for _, record := range records {
-		if record.validSource {
-			return true
-		}
-	}
-	return false
-}
-
 func scanEvidenceMatches(state store.ScanGroupState, evidence map[string]store.ScanMovieEvidence) bool {
 	if strings.HasPrefix(state.GroupKey, versionGroupKeyPrefix) {
 		// Only the group's primary row carries the group identity; protected

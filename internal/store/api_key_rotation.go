@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -12,17 +11,6 @@ import (
 	"time"
 )
 
-// R5：API 密钥增加稳定记录 ID、版本与轮转时间。schema 15 之前记录以摘要
-// 作为 id；升级后 id=stable_id，摘要只作鉴权字段，绝不作为记录身份回显。
-const apiKeyStableMigrationVersion = 15
-
-var migration15Statements = []string{
-	`ALTER TABLE api_keys ADD COLUMN stable_id TEXT`,
-	`ALTER TABLE api_keys ADD COLUMN version INTEGER NOT NULL DEFAULT 1`,
-	`ALTER TABLE api_keys ADD COLUMN rotated_at TEXT`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_stable_id ON api_keys(stable_id)`,
-}
-
 var (
 	ErrAPIKeyNotFound       = errors.New("api key not found")
 	ErrAPIKeyVersionStale   = errors.New("api key version conflict")
@@ -30,72 +18,6 @@ var (
 	ErrAdminGenerationStale = errors.New("administrator authentication changed")
 )
 
-func migration15Checksum() string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(migration15Statements, "\n"))))
-}
-
-func applyMigration15(tx *sql.Tx) error {
-	for _, statement := range migration15Statements[:3] {
-		if _, err := tx.Exec(statement); err != nil {
-			return fmt.Errorf("schema migration %d: %w", apiKeyStableMigrationVersion, err)
-		}
-	}
-	// 每行独立随机回填；先回填再建唯一索引，空值不参与唯一约束，但这里不留空。
-	rows, err := tx.Query("SELECT key FROM api_keys WHERE stable_id IS NULL OR stable_id=''")
-	if err != nil {
-		return fmt.Errorf("schema migration %d: %w", apiKeyStableMigrationVersion, err)
-	}
-	var legacy []string
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			rows.Close()
-			return fmt.Errorf("schema migration %d: %w", apiKeyStableMigrationVersion, err)
-		}
-		legacy = append(legacy, key)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("schema migration %d: %w", apiKeyStableMigrationVersion, err)
-	}
-	for _, key := range legacy {
-		stable, err := newAPIKeyStableID()
-		if err != nil {
-			return fmt.Errorf("schema migration %d: %w", apiKeyStableMigrationVersion, err)
-		}
-		if _, err := tx.Exec("UPDATE api_keys SET stable_id=? WHERE key=?", stable, key); err != nil {
-			return fmt.Errorf("schema migration %d: %w", apiKeyStableMigrationVersion, err)
-		}
-	}
-	// 极小概率随机碰撞：保留一行，其余重新生成。
-	for {
-		var duplicate string
-		err := tx.QueryRow("SELECT stable_id FROM api_keys GROUP BY stable_id HAVING COUNT(*)>1 LIMIT 1").Scan(&duplicate)
-		if errors.Is(err, sql.ErrNoRows) {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("schema migration %d: %w", apiKeyStableMigrationVersion, err)
-		}
-		var firstKey string
-		if err := tx.QueryRow("SELECT key FROM api_keys WHERE stable_id=? ORDER BY key LIMIT 1", duplicate).Scan(&firstKey); err != nil {
-			return fmt.Errorf("schema migration %d: %w", apiKeyStableMigrationVersion, err)
-		}
-		stable, err := newAPIKeyStableID()
-		if err != nil {
-			return fmt.Errorf("schema migration %d: %w", apiKeyStableMigrationVersion, err)
-		}
-		if _, err := tx.Exec("UPDATE api_keys SET stable_id=? WHERE stable_id=? AND key<>?", stable, duplicate, firstKey); err != nil {
-			return fmt.Errorf("schema migration %d: %w", apiKeyStableMigrationVersion, err)
-		}
-	}
-	if _, err := tx.Exec(migration15Statements[3]); err != nil {
-		return fmt.Errorf("schema migration %d: %w", apiKeyStableMigrationVersion, err)
-	}
-	return nil
-}
-
-// newAPIKeyStableID 返回 16 字节随机值的 32 位小写十六进制。
 func newAPIKeyStableID() (string, error) {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {

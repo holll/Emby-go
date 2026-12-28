@@ -97,9 +97,8 @@
 | `internal/server/collection_cover_admin.go` | 合集管理端点、批量任务状态机（媒体库复用 status/cancel） |
 | `internal/server/library_cover_admin.go` | 媒体库管理端点 |
 | `internal/server/collection_cover_auto.go` | 两类自动触发开关、统一任务入口 |
-| `internal/store/migration_collection_covers.go` | migration 23：`collection_covers` 表 |
+| [schema 29](<internal/store/schema_v29.sql>) | `collection_covers` / `library_covers` 表 |
 | `internal/store/collection_cover.go` | 合集生效记录读写 |
-| `internal/store/migration_library_covers.go` | migration 24：`library_covers` 表 |
 | `internal/store/library_cover.go` | 媒体库生效记录读写 |
 
 不新增第三方依赖：Lanczos3 是自己实现的，未引入 `golang.org/x/image`。
@@ -305,7 +304,7 @@ go test ./internal/collage/ ./internal/server/ ./internal/store/ -count=1
   `ImageTags.Primary` 与 `PrimaryImageAspectRatio ≈ 1.7778`、重复生成复用同一文件、
   库根目录有 `poster.png` 时 `custom cover kept` 且不写生效记录、
   成员只有 `landscape.png` 时按 Thumb 回退参与拼贴。
-- `internal/store`：`collection_covers` / `library_covers` 表迁移与读写、重开库后仍在。
+- `internal/store`：`collection_covers` / `library_covers` 表初始化与读写、重开库后仍在。
 
 全量：`go build ./...`、`go vet ./...`、`go test ./... -count=1` 全绿。
 

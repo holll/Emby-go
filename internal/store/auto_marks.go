@@ -1,26 +1,8 @@
 package store
 
 import (
-	"crypto/sha256"
 	"database/sql"
-	"fmt"
 )
-
-const autoMarksMigrationVersion = 18
-
-// Freeze this statement; later provenance changes require a new migration.
-const migration18Statement = `ALTER TABLE movies ADD COLUMN auto_marks TEXT NOT NULL DEFAULT '[]'`
-
-func migration18Checksum() string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(migration18Statement)))
-}
-
-func applyMigration18(tx *sql.Tx) error {
-	if _, err := tx.Exec(migration18Statement); err != nil {
-		return fmt.Errorf("schema migration %d: %w", autoMarksMigrationVersion, err)
-	}
-	return nil
-}
 
 // SetAutoMarks records scraper-owned provenance without changing tags or the
 // scrape outcome. Ordinary indexing must never infer or replace this ownership.

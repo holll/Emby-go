@@ -2,7 +2,6 @@ package artwork
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -21,7 +20,7 @@ func (s *spriteSource) bifPath(generation string) (string, error) {
 	return path, nil
 }
 
-func readSpriteBIFAsset(ctx context.Context, source *spriteSource, r *spriteRoot, m spriteDiskManifest) ([]byte, error) {
+func readSpriteBIFAsset(ctx context.Context, source *spriteSource, m spriteDiskManifest) ([]byte, error) {
 	if m.NFOPath != "" && m.NFOPath != source.movie.NFOPath {
 		return nil, ErrSpriteChanged
 	}
@@ -34,9 +33,7 @@ func readSpriteBIFAsset(ctx context.Context, source *spriteSource, r *spriteRoot
 	}
 	b, err := readLimited(source.nfoRoot, path, spriteMaxBytes)
 	if os.IsNotExist(err) {
-		// Previously published generations remain readable until the next task moves
-		// their active BIF without extracting any frames.
-		return readSpriteAsset(ctx, r, m, "index.bif", m.BIFBytes, m.BIFHash, spriteMaxBytes)
+		return nil, errors.New("sprite BIF sidecar is missing; explicit overwrite required")
 	}
 	if err != nil {
 		return nil, err
@@ -92,84 +89,4 @@ func (s *spriteSource) prepareBIFSidecar(m spriteDiskManifest, oldHash string, o
 		return nil, err
 	}
 	return prepareSpriteBIFAlias(s.nfoRoot, backing, canonical)
-}
-
-// migrateSpriteBIF runs under the existing movie lock. The old file is removed
-// only after the same validated bytes have been synced and atomically renamed.
-func migrateSpriteBIF(ctx context.Context, source *spriteSource, r *spriteRoot, m spriteDiskManifest) (err error) {
-	path, err := source.bifPath(m.Generation)
-	if err != nil {
-		return err
-	}
-	b, err := readSpriteBIFAsset(ctx, source, r, m)
-	if err != nil {
-		return err
-	}
-	if err = validateSpriteBIF(b, m.SpriteManifest); err != nil {
-		return err
-	}
-	if _, err = source.nfoRoot.Lstat(path); os.IsNotExist(err) {
-		temp := path + ".tmp"
-		if err = spriteWrite(source.nfoRoot, temp, b); err != nil {
-			return err
-		}
-		defer source.nfoRoot.Remove(temp)
-		if err = source.verify(ctx); err != nil {
-			return err
-		}
-		if err = safe(source.nfoRoot, path); err != nil {
-			return err
-		}
-		if err = source.nfoRoot.Rename(temp, path); err != nil {
-			return err
-		}
-		if err = syncSpriteDir(source.nfoRoot, filepath.Dir(path)); err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	}
-	alias, err := source.prepareBIFSidecar(m, "", false)
-	if err != nil {
-		return err
-	}
-	committed := false
-	defer func() { err = errors.Join(err, alias.finish(committed)) }()
-	if err = source.verify(ctx); err != nil {
-		return err
-	}
-	if err = r.verify(); err != nil {
-		return err
-	}
-	if err = alias.commit(); err != nil {
-		return err
-	}
-	if m.NFOPath == "" {
-		m.NFOPath = source.movie.NFOPath
-		raw, e := json.Marshal(m)
-		if e != nil {
-			return e
-		}
-		manifest := filepath.Join(spriteGenerationDir(m.MovieID, m.Generation), "manifest.json")
-		temp := manifest + ".tmp"
-		if err = spriteWrite(r.root, temp, raw); err != nil {
-			return err
-		}
-		defer r.root.Remove(temp)
-		if err = r.root.Rename(temp, manifest); err != nil {
-			return err
-		}
-	}
-	legacy := filepath.Join(spriteGenerationDir(m.MovieID, m.Generation), "index.bif")
-	if err = safe(r.root, legacy); err != nil {
-		return err
-	}
-	if err = r.root.Remove(legacy); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if err = syncSpriteDir(r.root, spriteGenerationDir(m.MovieID, m.Generation)); err != nil {
-		return err
-	}
-	committed = true
-	return nil
 }

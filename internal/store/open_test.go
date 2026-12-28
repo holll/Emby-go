@@ -12,7 +12,7 @@ import (
 // 只 Exec 一次覆盖不到连接池里新开的连接）。
 func TestOpenKeepsDBPathAndPragmas(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "check.db")
+	path := filepath.Join(dir, "check #100%.db")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -39,4 +39,12 @@ func TestOpenKeepsDBPathAndPragmas(t *testing.T) {
 	if !strings.EqualFold(journalMode, "wal") {
 		t.Errorf("journal_mode = %q，期望 wal", journalMode)
 	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen original path: %v", err)
+	}
+	defer reopened.Close()
 }

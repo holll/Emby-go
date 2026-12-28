@@ -63,7 +63,7 @@
 如果交给另一模型（例如 `gpt-6.3-astra`）做审查，优先按以下顺序给它代码、契约和测试，不要求它先通读全仓库：
 
 1. **P0 扫描与身份**：`internal/scanner/incremental.go`、`internal/scanner/scanner.go`、`internal/store/scan_state.go`、`internal/store/store.go`。重点看多根联合 inventory、版本组稳定身份、默认源选择、受保护旧行、部分成功和不完整扫描时的删除边界。
-2. **P0 多根路径与迁移**：`internal/store/library_paths.go`、`internal/store/migrations.go`、`internal/store/migration_library_paths.go`、`internal/server/admin.go`、`internal/server/library.go`。重点看路径规范化/重叠校验、事务原子性、版本与缓存失效、`libraries.path` 兼容性及库封面首根语义。
+2. **P0 多根路径与数据库基线**：[库路径](<internal/store/library_paths.go>)、[基线校验](<internal/store/schema.go>)、[schema 29](<internal/store/schema_v29.sql>)、[后台库管理](<internal/server/admin.go>)、[客户端媒体库](<internal/server/library.go>)。重点看路径规范化/重叠校验、事务原子性、拒绝非基线库不改写数据、版本与缓存失效、`libraries.path` 兼容性及库封面首根语义。
 3. **P0 刮削发布链路**：`internal/server/scrape.go`、`internal/server/scrape_stream.go`、`internal/scraper/run.go`、`internal/scraper/apply.go`、`internal/scanner/scrape_refresh.go`、`internal/store/scrape_refresh.go`。重点看逐项 `pending→success`、NFO gate、取消、刷新失败继续处理、错误脱敏和任务终态是否一致。
 4. **P0 Emby 可见性与播放**：`internal/server/library.go`、`internal/server/media.go`、`internal/store/entity_scope.go` 及相关缓存。重点看授权过滤、`ParentId`、`MediaSources`/`PlaybackInfo`/流选择、稳定源 ID、版本标签筛选和缓存隔离。
 5. **P1 文件与后台 UI**：`internal/nfo/path.go`、`internal/server/artwork.go`、`internal/server/sprites.go`、`internal/server/subtitle_marks.go`、`internal/server/web/app.js`。重点看共享 NFO/海报写入目标、根目录归属、SSE 断线回退轮询、重复提交和前端状态误报。

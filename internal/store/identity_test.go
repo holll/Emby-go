@@ -1,9 +1,7 @@
 package store
 
 import (
-	"database/sql"
 	"errors"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -247,103 +245,4 @@ func TestIdentityTokenGenerationAndLogoutIsolation(t *testing.T) {
 	if id, valid, err := s.APIKeyUser(key.Key); err != nil || !valid || id != u.ID {
 		t.Fatalf("API key affected id=%d valid=%v err=%v", id, valid, err)
 	}
-}
-
-// Build an actual pre-14 database rather than altering the new canonical schema.
-func preIdentityFixture(t *testing.T) (*sql.DB, string) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "pre14.db")
-	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	if err := applyBaseline(db); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(migrationLedgerSchema); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	checks := []string{baselineChecksum(), migration2Checksum(), migration3Checksum(), migration4Checksum(), migration5Checksum(), migration6Checksum(), migration7Checksum(), migration8Checksum(), migration9Checksum(), migration10Checksum(), migration11Checksum(), migration12Checksum(), migration13Checksum()}
-	for _, apply := range []func(*sql.Tx) error{applyMigration2, applyMigration3, applyMigration4, applyMigration5, applyMigration6, applyMigration7, applyMigration8, applyMigration9, applyMigration10, applyMigration11, applyMigration12, applyMigration13} {
-		if err := apply(tx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i, checksum := range checks {
-		if _, err := tx.Exec("INSERT INTO schema_migrations VALUES(?,?,?)", i+1, checksum, "t0"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := tx.Exec(`INSERT INTO users(id,name,password_hash,is_admin,created_at,updated_at) VALUES(1,'admin','hash',1,'t0','t0'),(4,'viewer','hash',0,'t0','t0');
- INSERT INTO libraries(id,name,path) VALUES(1,'library','/identity-library');
- INSERT INTO user_libraries(user_id,library_id) VALUES(4,1);
- INSERT INTO login_events(user_id,name,ip,success,created_at) VALUES(20,'deleted','127.0.0.1',1,'t0');`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec("INSERT INTO access_tokens(token,created_at,user_id) VALUES(?,'t0',4),(?,'t0',30)", tokenHash("retained"), tokenHash("orphan")); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	return db, path
-}
-
-func TestIdentityMigrationPreservesGrantsAndHistoricalIDs(t *testing.T) {
-	_, path := preIdentityFixture(t)
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	ids, err := s.UserLibraryIDs(4)
-	if err != nil || len(ids) != 1 || ids[0] != 1 {
-		t.Fatalf("lost grants: %v %v", ids, err)
-	}
-	if id, valid, err := s.ValidateAccessTokenUser("retained", time.Now(), 0); err != nil || !valid || id != 4 {
-		t.Fatalf("retained token id=%d valid=%v err=%v", id, valid, err)
-	}
-	if _, valid, err := s.ValidateAccessTokenUser("orphan", time.Now(), 0); err != nil || valid {
-		t.Fatalf("orphan token valid=%v err=%v", valid, err)
-	}
-	u := seedFixtureUser(t, s, "new-user", "new-password-1", false)
-	if u.ID <= 30 {
-		t.Fatalf("historical id reused: %d", u.ID)
-	}
-}
-
-func TestIdentityMigrationFailureRollsBackParentAndGrants(t *testing.T) {
-	db, path := preIdentityFixture(t)
-	if _, err := db.Exec(`CREATE TRIGGER reject_identity_ledger BEFORE INSERT ON schema_migrations WHEN NEW.version=14 BEGIN SELECT RAISE(ABORT,'injected identity ledger failure'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if s, err := Open(path); err == nil {
-		s.Close()
-		t.Fatal("migration ignored injected failure")
-	}
-	cols, err := tableColumns(db, "users")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := cols["auth_generation"]; exists {
-		t.Fatal("failed migration committed new parent")
-	}
-	var count int
-	if err := db.QueryRow("SELECT COUNT(*) FROM user_libraries WHERE user_id=4 AND library_id=1").Scan(&count); err != nil || count != 1 {
-		t.Fatalf("lost grants: %d %v", count, err)
-	}
-	if _, err := db.Exec("DROP TRIGGER reject_identity_ledger"); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal("retry failed", err)
-	}
-	s.Close()
 }

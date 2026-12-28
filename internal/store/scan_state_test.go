@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 )
@@ -644,43 +643,4 @@ func TestScanWriterReservationWithoutRowMutation(t *testing.T) {
 	if _, err := competitor.Exec(`UPDATE libraries SET name = name WHERE 0`); err != nil {
 		t.Fatalf("writer lock leaked: %v", err)
 	}
-}
-
-func TestScanMigrationUpgradeRollbackAndReopen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "scan.db")
-	s := versionStore(t, path)
-	// Model a real v15 database by removing only the v16 artifacts and ledger.
-	if _, err := s.db.Exec(`DROP TABLE scan_group_sources; DROP TABLE scan_groups; DELETE FROM schema_migrations WHERE version=16; CREATE TRIGGER fail_scan_migration BEFORE INSERT ON schema_migrations WHEN NEW.version=16 BEGIN SELECT RAISE(ABORT,'migration-fault'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if failed, err := Open(path); err == nil {
-		failed.Close()
-		t.Fatal("migration fault accepted")
-	} else if !strings.Contains(err.Error(), "migration-fault") {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var n int
-	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('scan_groups','scan_group_sources')").Scan(&n); err != nil || n != 0 {
-		t.Fatalf("migration leaked tables: %d %v", n, err)
-	}
-	if _, err := db.Exec("DROP TRIGGER fail_scan_migration"); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
-	reopened := versionStore(t, path)
-	var checksum string
-	if err := reopened.db.QueryRow("SELECT checksum FROM schema_migrations WHERE version=16").Scan(&checksum); err != nil || checksum != migration16Checksum() {
-		t.Fatalf("ledger=%s %v", checksum, err)
-	}
-	if err := reopened.Close(); err != nil {
-		t.Fatal(err)
-	}
-	versionStore(t, path)
 }

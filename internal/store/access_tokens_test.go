@@ -110,38 +110,6 @@ func TestRevokeAllAccessTokens(t *testing.T) {
 	}
 }
 
-func TestMigrationBackfillsLegacySessionExpiry(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "legacy.db")
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := s.db.Exec("INSERT INTO access_tokens(token,created_at) VALUES(?,?)", "legacy-row", created.Format(time.RFC3339)); err != nil {
-		t.Fatal(err)
-	}
-	// 回退到迁移 2：删列并移除版本记录，重开时迁移 3 必须回填。
-	if _, err := s.db.Exec("DELETE FROM schema_migrations WHERE version=3"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec("ALTER TABLE access_tokens DROP COLUMN expires_at"); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	s, err = Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	var expires int64
-	if err := s.db.QueryRow("SELECT expires_at FROM access_tokens WHERE token='legacy-row'").Scan(&expires); err != nil {
-		t.Fatal(err)
-	}
-	if want := created.Add(30 * 24 * time.Hour).Unix(); expires != want {
-		t.Fatalf("backfilled expiry=%d want=%d", expires, want)
-	}
-}
-
 func TestAccessTokensStoredAsDigest(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "digest.db"))
 	if err != nil {
@@ -171,40 +139,5 @@ func TestAccessTokensStoredAsDigest(t *testing.T) {
 	}
 	if _, ok, _ := s.ValidateAccessTokenUser(token, time.Now(), 0); ok {
 		t.Fatal("session not revoked")
-	}
-}
-
-func TestMigration12HashesLegacySessions(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "legacy-token.db")
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.InitializeAdministrator("admin", "admin-password-1"); err != nil {
-		t.Fatal(err)
-	}
-	const legacy = "0123456789abcdef0123456789abcdef0123456789abcdef"
-	if _, err := s.db.Exec("INSERT INTO access_tokens(token,created_at,expires_at,user_id) VALUES(?,'2026-01-01T00:00:00Z',NULL,1)", legacy); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec("DELETE FROM schema_migrations WHERE version=?", tokenHashMigrationVersion); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-
-	reopened, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reopened.Close()
-	var stored string
-	if err := reopened.db.QueryRow("SELECT token FROM access_tokens").Scan(&stored); err != nil {
-		t.Fatal(err)
-	}
-	if stored != tokenHash(legacy) {
-		t.Fatalf("legacy session not hashed: %q", stored)
-	}
-	if _, ok, err := reopened.ValidateAccessTokenUser(legacy, time.Now(), 0); err != nil || !ok {
-		t.Fatalf("legacy session unusable after migration: %v %v", ok, err)
 	}
 }

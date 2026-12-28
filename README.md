@@ -32,7 +32,7 @@ ABF-018/
 - **版本标签与共享 NFO/海报**：C/UC/U 是影片级事实，分别显示为 `中文字幕`、`中文无码`、`无码破解`（表示至少有一个对应后缀版本），与 NFO 手工标签合并用于详情/列表 `Tags`、`TagItems` 和筛选；`GET /Tags` 仅列实际存在的标签，把当前实际存在的三个特殊标签按 `中文字幕`、`中文无码`、`无码破解` 固定置前，其余标签照常排序、搜索、分页；手工同名标签照常显示，不制造空标签。共享 NFO 固定为 `<目录名>.nfo`：刮削照常更新共享 NFO 元数据，但不会把某个成员的自动版本标签写进 NFO，也不会给公共海报贴单成员角标；手工标签与既有自动归属保留。共享 NFO 缺失且只有一个旧版本 NFO 时，只读其元数据、不把它当作写入目标（后续刮削创建标准共享 NFO）；存在多份旧版本 NFO 时报告冲突并保留旧索引，不自动覆盖。
 - **备用版本探测与播放**：带后缀/标签的版本源没有自己的 `mediainfo.json` 时只给通用视频轨、时长为 0，不借用其它版本的音轨、时长或容器；共享 NFO 的探测信息只有记录的 ProbeURL/ProbeHash 与该源匹配时才为该版本复用；无标锚点可沿用旧共享 NFO 技术参数。客户端通过 `MediaSources` 看到当前默认源在前和各备用源；无标锚点使用 `mediasource_<movieID>` 且只绑定该文件，C/UC/U/标签源使用按路径稳定的 `mediasource_alt_*`（即使被提升为默认也不变），删除默认源不会把旧 ID 改指其它文件。版本播放进度/收藏仍按影片共享，不做版本级进度。
 - **合集**：NFO `<set><name>` 自动聚合，Views 里会出现「合集」。
-- **视频预览**：BIF 与对应 NFO 同目录、同基名，如 `ABF-018.nfo` / `ABF-018.bif`；媒体目录需允许服务写入。雪碧图 JPEG 和清单仍保存在数据库旁的 `video-previews`。NFO 目录内的隐藏代际备份供发布校验及失败恢复使用，勿单独删除；客户端的 `index.bif` 接口地址不变。已有旧版预览可再跑一次非覆盖任务迁移，无需重新提帧。手动移动或重命名 NFO 后需显式覆盖重建；原位置的隐藏备份不会自动跨路径删除。
+- **视频预览**：BIF 与对应 NFO 同目录、同基名，如 `ABF-018.nfo` / `ABF-018.bif`；媒体目录需允许服务写入。雪碧图 JPEG 和清单仍保存在数据库旁的 `video-previews`。NFO 目录内的隐藏代际备份供发布校验及失败恢复使用，勿单独删除；客户端的 `index.bif` 接口地址不变。v3.0.0 只读取当前旁车格式，发现旧版 `video-previews/<movie>/<generation>/index.bif` 时不会自动迁移或删除，需显式覆盖重建。手动移动或重命名 NFO 后需显式覆盖重建；原位置的隐藏备份不会自动跨路径删除。
 
 ## 扫描
 
@@ -44,6 +44,12 @@ ABF-018/
 - **扫描和刮削是两个阶段**：扫描先建立 `.strm` 索引；没有可读 NFO 的条目会保持 `pending`，默认 Emby 列表不会显示。后台点击「开始刮削」（`scrape-start`）后，MetaTube 每成功写入一部影片的 NFO，服务端就立即定向刷新该组索引并把它转为 `success`，无需等待整批任务结束。刮削跳过、失败、NFO 未写入或索引刷新失败的条目不会冒充成功；刷新失败会保留已写入文件，并在进度中报告 `index_refresh_failed`，可之后显式重新扫描恢复。
 - 刮削进度优先通过 `GET /api/admin/scrape/progress/stream`（SSE）实时推送；不支持或中途断线时，后台自动回退到 `GET /api/admin/scrape/progress` JSON 轮询。两个接口都只读，启动/取消仍使用普通 HTTP 请求。`/scrape/progress` 保留是为了脚本、旧客户端和降级路径兼容。
 - 同目录多版本按组原子更新：全量/增量/单条重扫/重建在同一版本组事务内刷新版本；批量刮削定向刷新保留已有版本并失效该路径基线，之后由扫描按当前文件重建。未变化的组不写库；组指纹变化也不保证推进索引版本（只有实际新增/更新/删除才推进）。此前同目录文件曾各自登记为独立影片时，形成/重建版本组会并入无使用痕迹的旧重复行；带收藏/播放进度/播放历史或人工元数据的旧行不删除、不偷换 ID：首次识别若它就是选中的默认则沿用其 ID 与用户数据，其余受保护候选保留为独立影片并在本次扫描 `conflicts` 报告（未变化组不重复报告）；已有组默认文件消失而需重选时，若只能占用另一受保护旧行则整组跳过并报告冲突。冲突保留仅针对该冲突路径，不代表整组旧数据不变。
+
+## 升级到 v3.0.0
+
+- **已在 v2.4.0（SQLite schema 29）运行**：停服备份后，v3.0.0 可直接打开同一数据库，不用导入或重扫。
+- **更早的数据库**：用 v2.4.0 在数据库备份的工作副本上完成迁移，核对登录、库授权和播放记录后再交给 v3.0.0。v3.0.0 不内置历史迁移，不会改写被拒绝的数据库。不要手改 `schema_migrations`。
+- **全新安装**：直接用当前基线建库。Emby 客户端地址、`/emby` 前缀、大小写别名及鉴权用法不变。
 
 升级前先停服并自行复制数据库文件及配置、人工 NFO 和图片；正常退出后再复制，回退必须恢复升级前的整套匹配副本，不能仅更换旧二进制。数据库位置以配置里的 `db_path` 为准：相对路径按进程启动目录解析，默认 `emby-go.db`；用 `deploy/install.sh` 装好后就是 `/opt/emby-go/emby-go.db`（service 的 WorkingDirectory），不是 `data/emby.db`。恢复验收至少核对四项：能正常登录、媒体库授权还在、续播位置与收藏还在、扫描后索引正常。数据库含密码与 API 密钥摘要，副本应私密存放。`reindex` 始终全量。
 
@@ -196,20 +202,21 @@ TLS 由 Nginx/Caddy 终止，本服务不内置 TLS。公网前必设 `setup_cod
 - [配置示例](<config.example.yaml>)
 - 核心 CI 只跑 Go 格式、构建、静态检查和非浏览器测试；发布由 `v*` tag 触发，同 SHA 过 CI 才构建。Actions `manual-checks` 可按需选 race/web/vuln/coverage，其中 Web 专项只跑纯 Node 测试。Chromium 回归保留为[本地验证](<PROJECT-GUIDE.md#L64-L65>)。
 - GC CPU 占比和收集次数只作为按需性能测量，不阻断 CI。可在同一机器上用 `go test ./internal/server -run '^$' -bench '^BenchmarkGCShareWorkload$' -benchmem -count=5` 比较 GOGC 100/200；GC 配置功能测试仍随普通测试运行。
-- 升级回归基线是 `v2.2.6`：`cmd/metatube/native_upgrade_test.go` 里两个 opt-in 测试用固定旧二进制做「建库→升级→旧程序拒绝新 schema→回退整包恢复」，默认跳过。改了 schema/迁移或发大版本前手动跑一次，并在 release notes 记下结果：
+- [基线原生回归](<cmd/metatube/native_upgrade_test.go>)用从 `v2.4.0` 标签构建的真实服务建库，再验证当前程序重启、鉴权、数据保持和整套备份回退。默认跳过，Linux 上可复跑：
   ```bash
-  # 二选一：本地旧 tag 构建，或指定固定 release 资产（含 SHA256 校验与 -version 身份核对）
-  EMBY_GO_PREVIOUS_BINARY=/path/to/v2.2.6/emby-go go test ./cmd/metatube -run Upgrade -count=1
-  EMBY_GO_PREVIOUS_RELEASE_BINARY=/path/to/downloaded/emby-go go test ./cmd/metatube -run Upgrade -count=1
+  git worktree add --detach /tmp/emby-v240 v2.4.0
+  (cd /tmp/emby-v240 && CGO_ENABLED=0 go build -trimpath \
+    -ldflags "-X main.version=v2.4.0-local-rehearsal -X main.commit=$(git rev-parse HEAD) -X main.buildTime=local-rehearsal" \
+    -o /tmp/emby-v240/emby-go ./cmd/metatube)
+  EMBY_GO_V240_BINARY=/tmp/emby-v240/emby-go go test ./cmd/metatube -run '^TestNativeV240BaselineAndMatchingRestore$' -count=1
   ```
-  更早的版本没有固化回归样本，升级前先在测试环境拷一份库跑一遍，别直接上生产。
 
 ## 外部代码审查建议
 
 如果请另一模型审查当前架构，建议不要从全仓库泛读开始，而按风险优先级提供以下模块、契约和测试：
 
 1. **扫描与数据身份（最高优先级）**：`internal/scanner/incremental.go`、`internal/scanner/scanner.go`、`internal/store/scan_state.go`、`internal/store/store.go`。审查多根目录联合枚举、版本组稳定 ID、默认源选择、部分成功/不完整扫描的删除边界，以及旧行收藏、进度、历史和手工元数据的保护。
-2. **多根媒体库与数据库迁移**：`internal/store/library_paths.go`、`internal/store/migrations.go`、`internal/store/migration_library_paths.go`、`internal/server/admin.go`。审查路径规范化、父子/符号链接重叠、跨库冲突、更新事务、缓存失效、迁移回填和旧 `libraries.path` 客户端兼容。
+2. **多根媒体库与数据库基线**：[库路径](<internal/store/library_paths.go>)、[基线检查](<internal/store/schema.go>)、[schema 29](<internal/store/schema_v29.sql>)、[后台库管理](<internal/server/admin.go>)。审查路径规范化、父子/符号链接重叠、跨库冲突、更新事务、缓存失效、基线校验和旧 `libraries.path` 客户端兼容。
 3. **刮削与逐项发布**：`internal/server/scrape.go`、`internal/server/scrape_stream.go`、`internal/scraper/run.go`、`internal/scraper/apply.go`、`internal/scanner/scrape_refresh.go`、`internal/store/scrape_refresh.go`。审查“每部 NFO 成功后立即 `pending → success`”是否与 NFO 真源、取消、部分成功、刷新失败、任务终态和错误脱敏一致。
 4. **Emby 可见性与播放**：`internal/server/library.go`、`internal/server/media.go`、`internal/store/entity_scope.go`。审查授权过滤、`ParentId`、`MediaSources`/`PlaybackInfo`/流选择、版本源 ID 稳定性、派生标签筛选和缓存隔离。
 5. **文件写入与后台交互**：`internal/nfo/path.go`、`internal/server/artwork.go`、`internal/server/sprites.go`、`internal/server/subtitle_marks.go`、`internal/server/web/app.js`。审查共享 NFO/海报写入目标、根目录归属、SSE 断线回退 JSON 轮询、重复提交和进度状态误报。

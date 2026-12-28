@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -118,8 +117,7 @@ func nativeUpgradeStartStop(t *testing.T, binary, root, config, base, version st
 	return serverID
 }
 
-// Raw SQLite deliberately avoids current Store.Open, which would migrate the
-// old fixture before the new executable is actually started.
+// Raw SQLite keeps snapshots independent of the current Store.Open.
 func nativeUpgradeSnapshot(t *testing.T, path string) map[string]string {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)
@@ -127,27 +125,21 @@ func nativeUpgradeSnapshot(t *testing.T, path string) map[string]string {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	// Compare every legacy movie column, excluding only the two approved
-	// migration additions, whose initial values are asserted after upgrade.
-	var movieColumns string
-	if err := db.QueryRow(`SELECT group_concat('"' || replace(name, '"', '""') || '"', ',') FROM
-		(SELECT name FROM pragma_table_info('movies') WHERE name NOT IN ('extra_backdrops','auto_marks') ORDER BY cid)`).Scan(&movieColumns); err != nil {
-		t.Fatal(err)
-	}
 	queries := map[string]string{
+		"ledger":        "SELECT * FROM schema_migrations ORDER BY version",
 		"libraries":     "SELECT * FROM libraries ORDER BY id",
-		"movies":        "SELECT " + movieColumns + " FROM movies ORDER BY id",
+		"library_paths": "SELECT * FROM library_paths ORDER BY library_id,position",
+		"movies":        "SELECT * FROM movies ORDER BY id",
 		"users":         "SELECT * FROM users ORDER BY id",
 		"tokens":        "SELECT * FROM access_tokens ORDER BY token",
 		"api_keys":      "SELECT * FROM api_keys ORDER BY key",
 		"login_events":  "SELECT * FROM login_events ORDER BY id",
 		"authorization": "SELECT * FROM user_libraries ORDER BY user_id,library_id",
 		"userdata":      "SELECT * FROM userdata ORDER BY user_id,movie_id",
-		// Migration 25's new last_activity_at column is checked separately.
-		"sessions": "SELECT user_id,session_key,movie_id,device_id,started_at,last_event_seq,position_ticks,stopped,stopped_at FROM playback_sessions ORDER BY user_id,session_key",
-		"events":   "SELECT * FROM playback_events ORDER BY id",
-		"settings": "SELECT * FROM settings ORDER BY key",
-		"versions": "SELECT * FROM kv ORDER BY key",
+		"sessions":      "SELECT * FROM playback_sessions ORDER BY user_id,session_key",
+		"events":        "SELECT * FROM playback_events ORDER BY id",
+		"settings":      "SELECT * FROM settings ORDER BY key",
+		"versions":      "SELECT * FROM kv WHERE key != 'features:ready' ORDER BY key",
 	}
 	result := make(map[string]string, len(queries))
 	for name, query := range queries {
@@ -187,36 +179,16 @@ func nativeUpgradeSnapshot(t *testing.T, path string) map[string]string {
 	return result
 }
 
-func TestNativeBinaryUpgradeAndMatchingRestore(t *testing.T) {
-	previous := os.Getenv("EMBY_GO_PREVIOUS_BINARY")
+func TestNativeV240BaselineAndMatchingRestore(t *testing.T) {
+	previous := os.Getenv("EMBY_GO_V240_BINARY")
 	if previous == "" {
-		t.Skip("set EMBY_GO_PREVIOUS_BINARY to the frozen v2.2.6 local-tag build; this skip is not upgrade evidence")
+		t.Skip("set EMBY_GO_V240_BINARY to the frozen v2.4.0 local-tag build")
 	}
-	nativeBinaryUpgradeAndMatchingRestore(t, previous, "v2.2.6-local-rehearsal", "Emby-go v2.2.6-local-rehearsal (commit 234a220c9febfba4b1d610fd764448609a31e325, built local-rehearsal)\n", "")
-}
-
-func TestNativeReleasedBinaryUpgradeAndMatchingRestore(t *testing.T) {
-	previous := os.Getenv("EMBY_GO_PREVIOUS_RELEASE_BINARY")
-	if previous == "" {
-		t.Skip("set EMBY_GO_PREVIOUS_RELEASE_BINARY to the v2.2.6 Linux amd64 GitHub release asset; this skip is not release upgrade evidence")
-	}
-	// GitHub release asset 701031564, not a locally rebuilt tag. Check the
-	// published asset digest before executing any supplied binary.
-	nativeBinaryUpgradeAndMatchingRestore(t, previous, "v2.2.6-234a220", "Emby-go v2.2.6-234a220 (commit 234a220c9febfba4b1d610fd764448609a31e325, built 2026-11-02T08:19:36Z)\n", "7ab1e33307186c660ecfd5f154594293d7079f9f864314cc32274d14b522a758")
-}
-
-func nativeBinaryUpgradeAndMatchingRestore(t *testing.T, previous, oldVersion, oldIdentity, oldSHA string) {
-	t.Helper()
+	const oldVersion = "v2.4.0-local-rehearsal"
+	const oldIdentity = "Emby-go v2.4.0-local-rehearsal (commit 9774784c4d2e3536b232f5afb1fa670e4a7e8667, built local-rehearsal)\n"
 	previous, err := filepath.Abs(previous)
 	if err != nil {
 		t.Fatal(err)
-	}
-	data, err := os.ReadFile(previous)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := fmt.Sprintf("%x", sha256.Sum256(data)); oldSHA != "" && got != oldSHA {
-		t.Fatalf("previous release SHA256=%s want=%s (refusing execution)", got, oldSHA)
 	}
 	version, err := exec.Command(previous, "-version").CombinedOutput()
 	if err != nil || string(version) != oldIdentity {
@@ -234,11 +206,7 @@ func nativeBinaryUpgradeAndMatchingRestore(t *testing.T, previous, oldVersion, o
 		if err != nil {
 			t.Fatal(err)
 		}
-		provenance := "local source build or supplied pinned candidate; NOT official release evidence"
-		if binary == previous && oldSHA != "" {
-			provenance = "downloaded GitHub release asset 701031564; pinned digest verified"
-		}
-		t.Logf("binary SHA256=%x version=%s (%s)", sha256.Sum256(data), strings.TrimSpace(string(version)), provenance)
+		t.Logf("binary SHA256=%x version=%s (local source build or supplied pinned candidate)", sha256.Sum256(data), strings.TrimSpace(string(version)))
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -278,8 +246,7 @@ func nativeBinaryUpgradeAndMatchingRestore(t *testing.T, previous, oldVersion, o
 		filepath.Join(private, "hidden.strm"): []byte("https://example.invalid/hidden.mp4\n"),
 		filepath.Join(private, "hidden.nfo"):  []byte("<movie><title>Hidden</title></movie>\n"),
 	}
-	// Existing disk artwork predates schema17 and must survive without being
-	// retroactively claimed by the new extra_backdrops index.
+	// Startup must preserve both indexed and unindexed artwork on disk.
 	for _, lib := range []string{media, private} {
 		if err := os.Mkdir(filepath.Join(lib, "extrafanart"), 0750); err != nil {
 			t.Fatal(err)
@@ -312,6 +279,7 @@ func nativeBinaryUpgradeAndMatchingRestore(t *testing.T, previous, oldVersion, o
 		args  []any
 	}{
 		{"INSERT INTO libraries(id,name,path) VALUES(1,'Fixture',?)", []any{media}},
+		{"INSERT INTO library_paths(library_id,path,position) VALUES(1,?,0),(1,?,1)", []any{media, filepath.Join(root, "second-media-root")}},
 		{"INSERT INTO movies(id,library_id,source_path,source_protocol,status,nfo_path,title,tags,poster_path,created_at,updated_at) VALUES(1,1,?,'https','success',?,'Original',?,?,'2026-01-01','2026-01-01')", []any{source, nfoPath, "[\"手工\",\"中文字幕\"]", posterPath}},
 		{`UPDATE movies SET file_size=987654321,file_mtime='2025-12-31T23:59:59Z',source_container='mp4',
 			number='ABC-123',output_dir=?,original_title='Original legacy title',plot='Legacy plot',year=2025,
@@ -322,10 +290,11 @@ func nativeBinaryUpgradeAndMatchingRestore(t *testing.T, previous, oldVersion, o
 		{"INSERT INTO users(id,name,password_hash,is_admin,created_at,updated_at) VALUES(1,'fixture',?,1,'2026-01-01','2026-01-01')", []any{string(hash)}},
 		{"INSERT INTO user_libraries(user_id,library_id) VALUES(1,1)", nil},
 		{"INSERT INTO userdata(user_id,movie_id,position_ticks,play_count,is_favorite) VALUES(1,1,123456,3,1)", nil},
-		{"INSERT INTO playback_sessions(user_id,session_key,movie_id,started_at,last_event_seq,position_ticks,stopped) VALUES(1,'fixture-session',1,'2026-01-01',2,123456,1)", nil},
+		{"INSERT INTO playback_sessions(user_id,session_key,movie_id,started_at,last_event_seq,position_ticks,stopped,last_activity_at) VALUES(1,'fixture-session',1,'2026-01-01',2,123456,1,'2026-01-01T02:00:00Z')", nil},
 		{"INSERT INTO playback_events(user_id,session_key,seq,kind,position_ticks,created_at) VALUES(1,'fixture-session',2,'Stopped',123456,'2026-01-01')", nil},
 		{"INSERT INTO settings(key,value) VALUES('native_upgrade_fixture','retained')", nil},
 		{"INSERT INTO libraries(id,name,path) VALUES(2,'Private',?)", []any{private}},
+		{"INSERT INTO library_paths(library_id,path,position) VALUES(2,?,0)", []any{private}},
 		{"INSERT INTO movies(id,library_id,source_path,source_protocol,status,nfo_path,title,created_at,updated_at) VALUES(2,2,?,'https','success',?,'Hidden','2026-01-01','2026-01-01')", []any{filepath.Join(private, "hidden.strm"), filepath.Join(private, "hidden.nfo")}},
 		{"INSERT INTO users(id,name,password_hash,is_admin,created_at,updated_at,auth_generation) VALUES(2,'viewer',?,0,'2026-01-01','2026-01-01',3)", []any{string(hash)}},
 		{"INSERT INTO user_libraries(user_id,library_id) VALUES(2,1)", nil},
@@ -338,11 +307,11 @@ func nativeBinaryUpgradeAndMatchingRestore(t *testing.T, previous, oldVersion, o
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement.query, statement.args...); err != nil {
-			t.Fatalf("seed old DB: %v", err)
+			t.Fatalf("seed v2.4.0 database: %v", err)
 		}
 	}
 	var schema int
-	if err := db.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&schema); err != nil || schema != 16 {
+	if err := db.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&schema); err != nil || schema != store.LatestSchemaVersion {
 		t.Fatalf("old schema=%d, error=%v", schema, err)
 	}
 	if err := db.Close(); err != nil {
@@ -374,23 +343,6 @@ func nativeBinaryUpgradeAndMatchingRestore(t *testing.T, previous, oldVersion, o
 			t.Fatalf("business state changed after upgrade/restart %d: got=%v want=%v", run, got, baseline)
 		}
 	}
-	db, err = sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var extras, marks, activity string
-	if err := db.QueryRow("SELECT MAX(version) FROM schema_migrations").Scan(&schema); err != nil || schema != store.LatestSchemaVersion {
-		t.Fatalf("upgraded schema=%d want=%d error=%v", schema, store.LatestSchemaVersion, err)
-	}
-	if err := db.QueryRow("SELECT extra_backdrops,auto_marks FROM movies WHERE id=1").Scan(&extras, &marks); err != nil || extras != "[]" || marks != "[]" {
-		t.Fatalf("migration must not claim old assets/tags: extras=%q marks=%q error=%v", extras, marks, err)
-	}
-	if err := db.QueryRow("SELECT last_activity_at FROM playback_sessions WHERE user_id=1 AND session_key='fixture-session'").Scan(&activity); err != nil || activity != "" {
-		t.Fatalf("migration must not add activity to a stopped session: activity=%q error=%v", activity, err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
 	for path, data := range bundle {
 		if path == dbPath {
 			continue
@@ -400,20 +352,8 @@ func nativeBinaryUpgradeAndMatchingRestore(t *testing.T, previous, oldVersion, o
 			t.Fatalf("startup changed bundle asset %s: %v", path, err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	refusal := exec.CommandContext(ctx, previous, "-c", configPath)
-	refusal.Dir = root
-	output, err := refusal.CombinedOutput()
-	if err == nil || ctx.Err() != nil || !strings.Contains(string(output), "unsupported or modified schema migration 17") {
-		t.Fatalf("old binary did not reject upgraded DB at migration boundary: error=%v timeout=%v\n%s", err, ctx.Err(), output)
-	}
-	if got := nativeUpgradeSnapshot(t, dbPath); !reflect.DeepEqual(got, baseline) {
-		t.Fatalf("refused old startup changed business state: got=%v want=%v", got, baseline)
-	}
-	// These legacy columns were absent from the old ten-column snapshot.
-	// Prove they are now observed, and that matching restore discards these
-	// deliberate post-snapshot writes rather than just accepting the old binary.
+	// Ensure the snapshot detects post-upgrade writes and that restoring the
+	// matching bundle restores both data and local assets.
 	db, err = sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatal(err)

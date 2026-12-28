@@ -137,35 +137,3 @@ func TestSecondaryIndexQueryPlans(t *testing.T) {
 		})
 	}
 }
-
-// TestSecondaryIndexMigrationReapplies 模拟旧库（缺迁移 6 的 ledger/索引）重新打开后补跑。
-func TestSecondaryIndexMigrationReapplies(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "upgrade.db")
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"idx_movie_actors_actor_movie", "idx_movies_visible_title", "idx_movies_visible_library_title"} {
-		if _, err := s.db.Exec("DROP INDEX " + name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := s.db.Exec("DELETE FROM schema_migrations WHERE version=6"); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	s, err = Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	for _, name := range []string{"idx_movie_actors_actor_movie", "idx_movies_visible_title", "idx_movies_visible_library_title"} {
-		var count int
-		if err := s.db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?", name).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		if count != 1 {
-			t.Fatalf("迁移 6 未补建索引 %s", name)
-		}
-	}
-}

@@ -11,7 +11,14 @@
 - 管理端点固定在 `/api/admin/*`；初始化/健康检查/登录状态在 `/api/*` 与 `/healthz`。
 - 未注册路径统一 404 `{"error":"not found","code":"NOT_FOUND"}`，且带 `Cache-Control: no-store`。
 
+## 1.1 数据库版本边界（v3.0.0）
+
+- v3.0.0 直接打开 v2.4.0 基线数据库（SQLite schema 29）；新数据库用同一结构一次性初始化，不执行历史迁移。
+- 缺少 `schema_migrations`、账本不完整或不匹配、结构漂移的现有数据库会被拒绝，不会尝试修改或修复；更早的库请先用 v2.4.0 在备份副本上完成迁移。
+- 该数据边界只针对本项目自己的 SQLite 数据；Emby 兼容路由、根路径与 `/emby` 前缀、小写变体、字段和鉴权契约继续保留。
+
 ## 2. 认证
+
 
 | 载体 | 用途 |
 |---|---|
@@ -130,12 +137,12 @@
 - `HasTmdbId` 是单个可选布尔值，非法/空值返回 400。目前没有真实 TMDB ID 存储来源，因此 `true` 无匹配、`false` 不增加过滤；绝不把 MetaTube ID 当成 TMDB ID。这不等于已实现 TMDB 元数据导入。
 - 条目响应支持单个布尔参数 `EnableUserData`、`EnableTotalRecordCount`：省略/true 保留既有字段，false 分别省略条目 `UserData` / QueryResult `TotalRecordCount`，不改变数组包装、`StartIndex` 或筛选结果。非法/空值返回 400。仅修改响应副本，不污染缓存；省略计数字段不承诺跳过底层计数查询。
 - `Similar` 支持与影片列表相同的可选 `Fields`，缓存区分 Fields，流 URL 凭据在发送响应时附加；无真实探测数据时不伪造 `Size`。`Similar` / `PlaybackInfo` 的可选查询 `UserId`、POST PlaybackInfo JSON 的可选字符串 `UserId` 必须是当前认证用户本人，否则 404。POST 允许空 body；畸形 JSON、错误字段类型及多段 JSON 返回 400。仍仅支持直放/直流，不承诺按 `DeviceProfile`、码率或转码请求协商媒体源。
-- BIF 按 NFO 同目录、同基名保存，例如 `abc-123.nfo` 对应 `abc-123.bif`；雪碧图 JPEG 与清单仍在数据库旁的 `video-previews`，该目录不再作为 BIF 的最终保存位置。HTTP 的 `index.bif` 路径保持不变，不代表磁盘文件名。
+- BIF 按 NFO 同目录、同基名保存，例如 `abc-123.nfo` 对应 `abc-123.bif`；雪碧图 JPEG 与清单仍在数据库旁的 `video-previews`，该目录不再作为 BIF 的最终保存位置。HTTP 的 `index.bif` 路径保持不变，不代表磁盘文件名。v3.0.0 不再读取或自动迁移 `video-previews/<movie>/<generation>/index.bif`；发现旧布局时要求显式覆盖重建。
 - PlaybackInfo 成功响应保持 `MediaSources` / `PlaySessionId` / `ErrorCode`，不虚构 BIF URL 或 `Has...` 标记。预览由独立鉴权的 `GET /Items/:id/ThumbnailSet?Width=320` 和 `GET|HEAD /Videos/:id/index.bif?Width=320` 提供；无产物时预览 404 不妨碍 PlaybackInfo 成功。回归测试验证有产物时 ThumbnailSet 非空后可获取有效 BIF，但不代表所有客户端平台/版本都会发起该发现序列。
 
 影片搜索的 FTS 与实体索引（批次 114）：
 
-- `SearchTerm` 在长度 ≥3 时使用 FTS5 trigram 索引（`movies_fts`，列 `title/original_title/number`）做子串短语匹配；短于 3 个符（0–2）回落到 `LIKE '%t%'`，保持既有短词行为。引号按 FTS 短语转义，查询不注入 SQL。`movies` 的插入/标题/原标题/番号更新/删除由触发器保持 FTS 同步；迁移 22 回填已有数据，`validateSchema` 跳过 FTS 影子表的自带索引以免误报漂移。
+- `SearchTerm` 在长度 ≥3 时使用 FTS5 trigram 索引（`movies_fts`，列 `title/original_title/number`）做子串短语匹配；短于 3 个符（0–2）回落到 `LIKE '%t%'`，保持既有短词行为。引号按 FTS 短语转义，查询不注入 SQL。`movies` 的插入/标题/原标题/番号更新/删除由触发器保持 FTS 同步；基线已包含该索引；`validateSchema` 跳过 FTS 影子表的自带索引以免误报漂移。
 - `genres/tags/studios` 过滤改走既有规范化表 `movie_features` 的 `EXISTS (kind=?, value=?)` 等值匹配（`idx_movie_features_lookup`），不再对 `movies` 的 JSON 文本做 `LIKE '%"value"%'`。多值逗号/竖线 OR 语义与既有 `splitTerms` 一致；未知类型仍走原 JSON 兜底。
 
 管理端点（`/api/admin/*`）是后台契约，供本仓库 Web 前端与脚本使用；清单见 `internal/server/server.go` 的 `routes()`，不在 Emby 兼容承诺内。
@@ -250,7 +257,7 @@
 ### 4.7 多背景图磁盘索引（MT-03 分阶段施工）
 
 - 已批准布局为片目录直接子目录 `extrafanart/`，新下载剧照自动压缩编码为真实 WebP，文件名为 `fanartN.webp`（十进制正整数、无前导零）。扫描继续兼容已有 `fanartN.jpg`，同一编号同时存在时优先 WebP，每个编号只收录一张；不自动转换或删除旧 JPEG。扫描只收集该目录直接包含的普通文件，按数字序（1、2、10）保存绝对路径；不跟随目录或文件符号链接。原有 poster/fanart/landscape 图片选择保持不变。
-- 迁移 17 新增 `movies.extra_backdrops TEXT NOT NULL DEFAULT '[]'`，内容是有序 JSON 路径数组；空集合写 `[]`。索引可由整库/增量扫描及单片重扫/重建恢复，删除全部图片清空数组；这是磁盘派生索引，不是 NFO 影片身份或客户端提交的远端 URL。
+- `movies.extra_backdrops TEXT NOT NULL DEFAULT '[]'` 的内容是有序 JSON 路径数组；空集合写 `[]`。索引可由整库/增量扫描及单片重扫/重建恢复，删除全部图片清空数组；这是磁盘派生索引，不是 NFO 影片身份或客户端提交的远端 URL。
 - 管理端详情 `movie` 增量增加 `ExtraBackdrops`（当前索引的路径集合，与既有 `PosterPath` 等内部字段同口径）；缺图或损坏 JSON 按空集合展示，坏 JSON 可通过现有数据库诊断定位。路径不是客户端取图 URL。客户端多图访问按下列顺序契约提供。
 - 客户端背景序列为非空 `BackdropPath` 在首、随后按 `ExtraBackdrops` 顺序追加；没有主背景路径时额外图从 0 开始。影片 DTO 的 `BackdropImageTags` 按此序列生成，`ImageTags.Backdrop` 为首项；没有图片时仍返回空数组/对象。图片清单 `GET /Items/:id/Images`（原鉴权和对象范围控制不变）按此序列返回 `Backdrop` 条目及连续 `ImageIndex`。
 - 匿名 `GET /Items/:id/Images/Backdrop/:index`（以及既有 `Fanart` 别名与路由大小写/`/emby` 兼容）按该序列取图；不带下标等价 0。显式下标非整数、负数或整数溢出返回 400，合法但越界返回 404。序列不按磁盘存在性过滤，缺失文件保持原下标，普通原图请求返回 404，不回退别图；后续扫描重建才更新序列。其它图片类型与库/合集/实体封面仍沿用既有语义，本轮不改变其下标行为。
@@ -267,7 +274,7 @@
 
 ### 4.8 自动字幕/版本标签归属（MT-04，D-2/A）
 
-- 迁移 18 新增 `movies.auto_marks TEXT NOT NULL DEFAULT '[]'`，记录本服务上次实际拥有的生成标签。空集合保存为 `[]`；现有行不根据 NFO 标签追认历史归属。管理端原始 `movie` 对象增量包含只读 `auto_marks`（Go字段名 `AutoMarks`），不是允许调用方提交归属的请求字段。
+- `movies.auto_marks TEXT NOT NULL DEFAULT '[]'` 记录本服务上次实际拥有的生成标签。空集合保存为 `[]`；现有行不根据 NFO 标签追认历史归属。管理端原始 `movie` 对象增量包含只读 `auto_marks`（Go字段名 `AutoMarks`），不是允许调用方提交归属的请求字段。
 - 普通扫描、单片重扫、索引重建与普通影片 upsert 保留已有归属，不从字幕文件或 NFO 的同名文字推断归属；新建数据库重扫只能恢复 NFO 元数据，不能恢复此记录。整库文件复制可以保留记录，单独 NFO 副本不能。
 - 自动刮削在既有 NFO 路径锁内合并标签：覆盖模式仅撤销上次记录的生成标签，保留其它原标签，再合并当前上游标签及生成标签。当前生成文字若已是未归属旧标签或本次上游标签，不将其认领为程序标签；已记录的同名文字按归属记录处理，无法识别外部工具是否后来赋予相同文字人工含义。
 - 补缺失模式已有标签时、Tags 字段锁或全局锁生效时，标签保持不变，不扩张归属；只保留原归属与当前实际标签的交集。手工 NFO 编辑仍走原编辑契约，不自动认领或猜测生成标签。文件名显式 `-C/-U/-UC` 仍优先于同主名外挂中文字幕推断，不新增字幕内容探测。
@@ -326,7 +333,7 @@
 
 ### 4.12 扫描任务中心（N-02）
 
-任务摘要持久化在 `task_records`，迁移 19。不是新队列：提交仍复用既有异步扫描执行器，首版不可取消、进程重启不恢复、不补跑；重启时未完成任务只标记中断。
+任务摘要持久化在 `task_records`。不是新队列：提交仍复用既有异步扫描执行器，首版不可取消、进程重启不恢复、不补跑；重启时未完成任务只标记中断。
 
 - `POST /api/admin/tasks/scan`：语义不变（202 仅表示已接受）。202 之前先写入摘要行，写入失败直接返回错误，不会出现「已受理但查不到任务」。
 - `GET /api/admin/tasks`：`{"items":[{"id","type","status","started_at","ended_at?","error?","result?","progress?"}],"running":bool,"history_error":bool}`。items 是进程内实时任务与最近 100 条持久摘要按 `id` 降序合并，同一 id 以内存状态为准；`result` 是执行结果摘要，`result_json` 永不暴露；`history_error=true` 表示摘要读取失败但实时列表仍返回。
@@ -407,7 +414,7 @@
 - `apply` 的保护条件是「库根目录已有自定义封面」：`library-cover.webp`（管理端上传）或 `poster/folder/cover/default` 任一存在即跳过，记 `skipped` + `custom cover kept`，不写生效记录。
 - 生效后媒体库封面解析优先级为：管理端上传 → 库根目录自带海报 → **生成的 960×540 拼贴** → 库内代表图。`Library/MediaFolders` 与 `Views` 的 `CollectionFolder` DTO 暴露 `ImageTags.Primary` 与 `PrimaryImageAspectRatio`（≈1.7778）。
 - `settings` 落 DB 设置项 `library.cover_auto`，**默认 `true`**，与 `collection.cover_auto` 相互独立。扫描后若两个开关都开，两类目标合并进**同一个**后台任务（单任务槽决定的实现约束）。
-- 生效记录落 `library_covers` 表（migration 24）；生成文件写在数据库同级 `library-covers/`，同样走临时文件 + 原子改名，源海报只读。
+- 生效记录落 `library_covers` 表；生成文件写在数据库同级 `library-covers/`，同样走临时文件 + 原子改名，源海报只读。
 
 ### 4.20 与官方 RestAPI 文档对齐（2026-11-13）
 
@@ -517,7 +524,7 @@
 
 ### 4.24 媒体库多文件夹与路径编辑（2026-12-23）
 
-- **存储与兼容**：新增 `library_paths(library_id, path UNIQUE, position)` 持久化一个媒体库的完整根目录列表，迁移 29 从存量 `libraries.path` 回填首条。`libraries.path` 保留并始终等于首个根目录；库对象新增 `Paths` 数组（按优先级顺序），旧 `Path` 字段与语义不变。`GET /api/admin/libraries` 的每项同时返回 `Path`、`Paths`。
+- **存储与兼容**：`library_paths(library_id, path UNIQUE, position)` 持久化一个媒体库的完整根目录列表。`libraries.path` 保留并始终等于首个根目录；库对象新增 `Paths` 数组（按优先级顺序），旧 `Path` 字段与语义不变。`GET /api/admin/libraries` 的每项同时返回 `Path`、`Paths`。
 - **创建**：`POST /api/admin/libraries` 请求体支持 `{Name, Paths:[...]}`，并兼容旧的 `{Name, Path}`（`Paths` 缺失时把 `Path` 当作唯一根目录；两者同给时以 `Paths` 为准）。成功返回含 `Id`、`Name`、`Path`、`Paths` 的库对象。
 - **更新**：`PUT /api/admin/libraries/:id` 请求体 `{Name, Paths:[...]}`，同样兼容单个 `Path`。一次事务内替换名称与完整根目录列表并返回库对象；不触发扫描。未知/禁用的库返回 404；非法输入返回 400；与其它库冲突返回 409。
 - **边界校验（只校验一次）**：名称去空白后必须非空；至少一个根目录；每个路径去空白、解析为绝对且干净的路径，必须存在且为目录；同一库内不允许重复、互为父子或经符号链接解析后相同的根目录。不同库之间不允许根目录相同、互为父子或经真实路径重叠；候选根目录（含其真实路径）也不能包含另一媒体库已索引的 `movies.source_path`，否则返回 409。失败不修改现有库。

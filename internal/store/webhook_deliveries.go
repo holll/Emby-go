@@ -1,42 +1,15 @@
 package store
 
 import (
-	"crypto/sha256"
-	"database/sql"
 	"fmt"
 	"time"
 )
-
-// N-04：Webhook 投递历史。只存非秘密字段，用于事后核对哪次投递送达/失败；
-// 不存地址、请求体、响应体或任何响应头，也不参与重发。
-const webhookDeliveriesMigrationVersion = 20
-
-const migration20Statement = `CREATE TABLE IF NOT EXISTS webhook_deliveries (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	event TEXT NOT NULL,
-	item_id TEXT NOT NULL DEFAULT '',
-	target_id TEXT NOT NULL DEFAULT '',
-	status TEXT NOT NULL,
-	error_code TEXT NOT NULL DEFAULT '',
-	created_at TEXT NOT NULL
-)`
 
 // 留存上限：条数与时间任一满足即淘汰，避免高频播放事件无限增长。
 const (
 	WebhookDeliveryRetentionRows = 1000
 	WebhookDeliveryRetentionDays = 7
 )
-
-func migration20Checksum() string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(migration20Statement)))
-}
-
-func applyMigration20(tx *sql.Tx) error {
-	if _, err := tx.Exec(migration20Statement); err != nil {
-		return fmt.Errorf("schema migration %d: %w", webhookDeliveriesMigrationVersion, err)
-	}
-	return nil
-}
 
 // WebhookDelivery 是一行投递结果。字段白名单固定，不随事件负载扩展。
 type WebhookDelivery struct {

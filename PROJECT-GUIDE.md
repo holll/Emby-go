@@ -21,7 +21,7 @@ Emby 客户端 ── HTTP ──┐
 
 ## 2. 从入口读到任务
 
-启动链： [main.go](<cmd/metatube/main.go>) → [配置加载](<internal/config/config.go>) → [server.New / App / routes](<internal/server/server.go>) → [store.Open](<internal/store/store.go>) 和 [数据库迁移](<internal/store/migrations.go>)。`server.App` 是 HTTP 适配、依赖组装与后台生命周期的交汇点；`store` 不反向依赖上层业务包。默认从路由表搜 URL，找到 handler，再沿调用追到实际读写点。
+启动链： [main.go](<cmd/metatube/main.go>) → [配置加载](<internal/config/config.go>) → [server.New / App / routes](<internal/server/server.go>) → [store.Open](<internal/store/store.go>) 和 [数据库基线](<internal/store/schema.go>)。`server.App` 是 HTTP 适配、依赖组装与后台生命周期的交汇点；`store` 不反向依赖上层业务包。默认从路由表搜 URL，找到 handler，再沿调用追到实际读写点。
 
 | 当前任务 | 首先打开 | 下一跳与测试线索 |
 |---|---|---|

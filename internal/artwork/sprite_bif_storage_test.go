@@ -3,7 +3,6 @@ package artwork
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,7 +63,7 @@ func TestSpriteBIFUsesIndexedNFODirectoryAndRetainsGenerations(t *testing.T) {
 	}
 }
 
-func TestSpriteLegacyBIFMigratesOnSkipWithoutExtractingFrames(t *testing.T) {
+func TestSpriteLegacyBIFRequiresExplicitOverwrite(t *testing.T) {
 	db, movie, dir := fixture(t)
 	opts := spriteTestOptions(t, dir, "2.5")
 	first, err := GenerateSprite(context.Background(), db, SpriteRequest{MovieID: movie.ID, IntervalMs: 1000}, opts)
@@ -74,67 +73,22 @@ func TestSpriteLegacyBIFMigratesOnSkipWithoutExtractingFrames(t *testing.T) {
 	path := filepath.Join(dir, ".A-"+first.Manifest.Generation+".bif")
 	genDir := filepath.Join(opts.RootDir, spriteGenerationDir(movie.ID, first.Manifest.Generation))
 	legacy := filepath.Join(genDir, "index.bif")
-	// Reconstruct the pre-upgrade layout, including its unbound manifest.
-	manifestPath := filepath.Join(genDir, "manifest.json")
-	raw, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var disk map[string]json.RawMessage
-	if err = json.Unmarshal(raw, &disk); err != nil {
-		t.Fatal(err)
-	}
-	delete(disk, "nfo_path")
-	raw, err = json.Marshal(disk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(manifestPath, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
 	if err = os.Rename(path, legacy); err != nil {
 		t.Fatal(err)
 	}
-	canonical := filepath.Join(dir, "A.bif")
-	if err = os.Remove(canonical); err != nil {
-		t.Fatal(err)
-	}
-	before, err := ReadSpriteBIF(context.Background(), db, movie.ID, "", opts.RootDir)
-	if err != nil {
-		t.Fatalf("legacy read: %v", err)
+	if _, err = ReadSpriteBIF(context.Background(), db, movie.ID, "", opts.RootDir); err == nil {
+		t.Fatal("legacy BIF was accepted")
 	}
 	opts.FFmpegPath = filepath.Join(dir, "must-not-run-ffmpeg")
 	opts.FFprobePath = filepath.Join(dir, "must-not-run-ffprobe")
-	result, err := GenerateSprite(context.Background(), db, SpriteRequest{MovieID: movie.ID}, opts)
-	if err != nil || !result.Skipped || result.Changed || result.Manifest.Generation != first.Manifest.Generation {
-		t.Fatalf("migration re-extracted or changed generation: %+v %v", result, err)
-	}
-	after, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("migrated bytes differ: %v", err)
-	}
-	alias, err := os.ReadFile(canonical)
-	if err != nil || !bytes.Equal(alias, before) {
-		t.Fatalf("legacy migration did not publish same-stem canonical: %v", err)
-	}
-	if _, err = os.Stat(legacy); !os.IsNotExist(err) {
-		t.Fatalf("legacy BIF retained: %v", err)
-	}
-	if _, err = ReadSpriteBIF(context.Background(), db, movie.ID, "", opts.RootDir); err != nil {
-		t.Fatalf("migrated read: %v", err)
-	}
-	// A second no-op uses the adjacent location, not a deleted legacy asset.
-	if result, err = GenerateSprite(context.Background(), db, SpriteRequest{MovieID: movie.ID}, opts); err != nil || !result.Skipped {
-		t.Fatalf("second skip: %+v %v", result, err)
-	}
-	if err = os.WriteFile(path, []byte("corrupt"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = ReadSpriteBIF(context.Background(), db, movie.ID, "", opts.RootDir); err == nil {
-		t.Fatal("corrupt adjacent BIF read")
-	}
 	if _, err = GenerateSprite(context.Background(), db, SpriteRequest{MovieID: movie.ID}, opts); err == nil {
-		t.Fatal("corrupt adjacent BIF silently regenerated")
+		t.Fatal("legacy BIF was silently migrated or accepted")
+	}
+	if _, err = os.Stat(legacy); err != nil {
+		t.Fatalf("legacy BIF was unexpectedly removed: %v", err)
+	}
+	if _, err = os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("canonical BIF unexpectedly restored: %v", err)
 	}
 }
 

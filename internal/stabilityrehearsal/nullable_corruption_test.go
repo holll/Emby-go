@@ -4,8 +4,8 @@ import "testing"
 
 // Nullable metadata compatibility must not repair malformed non-NULL JSON or
 // remove the diagnostic that lets an operator locate it for explicit repair.
-func TestLegacyNullableMetadataRetainsCorruptionDiagnostics(t *testing.T) {
-	path, _ := legacyFixture(t)
+func TestBaselineNullableMetadataRetainsCorruptionDiagnostics(t *testing.T) {
+	path, _ := baselineFixture(t)
 	db := rawDB(t, path)
 	mustExec(t, db, "UPDATE movies SET file_mtime=NULL, genres='{broken' WHERE id=42")
 	s := openStore(t, path)

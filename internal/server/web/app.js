@@ -826,10 +826,8 @@ const WALL_LAYOUT_KEY = 'emby_wall_layout';
 const WALL_LAYOUT_TEXT = {
   poster: '海报', posterCard: '海报卡片', thumb: '缩略图', thumbCard: '缩略图卡片', list: '列表'
 };
-// 旧版本存的是 grid；升级后映射回 poster，不让老用户掉回默认值。
 function wallLayout() {
   const saved = localStorage.getItem(WALL_LAYOUT_KEY);
-  if (saved === 'grid') return 'poster';
   return Object.prototype.hasOwnProperty.call(WALL_LAYOUT_TEXT, saved) ? saved : 'poster';
 }
 // 筛选后整页重绘会丢焦点；记录触发控件选择器，重绘后还原（P1-9）。
@@ -2159,11 +2157,6 @@ function closePlayer() {
   overlayPop('#player-overlay');
   const onClosed = playerOnClosed; playerOnClosed = null;
   onClosed?.();
-}
-
-// Video elements cannot send authentication headers; Emby stream URLs carry api_key.
-function streamURL(id, kind) {
-  return '/emby/Videos/' + encodeURIComponent(id) + '/' + kind + '?api_key=' + encodeURIComponent(token || '');
 }
 
 async function openPlayer(item, options = {}) {

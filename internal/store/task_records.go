@@ -1,39 +1,9 @@
 package store
 
 import (
-	"crypto/sha256"
 	"database/sql"
 	"fmt"
 )
-
-// N-02：扫描/后台任务摘要落库。只保留下有界的历史摘要，不存执行器内部状态，
-// 重启后不恢复、不补跑；未完成的行标记为 interrupted。
-const taskRecordsMigrationVersion = 19
-
-const migration19Statement = `CREATE TABLE IF NOT EXISTS task_records (
-	id INTEGER PRIMARY KEY,
-	type TEXT NOT NULL,
-	status TEXT NOT NULL,
-	library_id INTEGER NOT NULL DEFAULT 0,
-	mode TEXT NOT NULL DEFAULT '',
-	allow_empty INTEGER NOT NULL DEFAULT 0,
-	created_at TEXT NOT NULL,
-	started_at TEXT NOT NULL DEFAULT '',
-	finished_at TEXT NOT NULL DEFAULT '',
-	error TEXT NOT NULL DEFAULT '',
-	result_json TEXT NOT NULL DEFAULT ''
-)`
-
-func migration19Checksum() string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(migration19Statement)))
-}
-
-func applyMigration19(tx *sql.Tx) error {
-	if _, err := tx.Exec(migration19Statement); err != nil {
-		return fmt.Errorf("schema migration %d: %w", taskRecordsMigrationVersion, err)
-	}
-	return nil
-}
 
 // TaskRecord 是一行任务摘要。ResultJSON 保存执行器提供的终态摘要。
 type TaskRecord struct {

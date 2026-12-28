@@ -17,7 +17,7 @@ func collectionCoverFixture(t *testing.T) (*Store, string) {
 }
 
 // 新库迁移后表即存在：AppliedCovers 返回空 map 而不是错误。
-func TestCollectionCoverEmptyAfterMigration(t *testing.T) {
+func TestCollectionCoverEmptyOnFreshDatabase(t *testing.T) {
 	s, _ := collectionCoverFixture(t)
 	covers, err := s.AppliedCovers()
 	if err != nil {
@@ -129,17 +129,5 @@ func TestCollectionCoverSurvivesReopen(t *testing.T) {
 	}
 	if got != cover {
 		t.Fatalf("重开后读到 %+v，期望 %+v", got, cover)
-	}
-}
-
-// 迁移 23 必须已登记且 checksum 与 migration23Checksum() 一致。
-func TestCollectionCoverMigrationRegistered(t *testing.T) {
-	s, _ := collectionCoverFixture(t)
-	var checksum string
-	if err := s.db.QueryRow("SELECT checksum FROM schema_migrations WHERE version=?", collectionCoverMigrationVersion).Scan(&checksum); err != nil {
-		t.Fatalf("schema_migrations 无 version=%d: %v", collectionCoverMigrationVersion, err)
-	}
-	if checksum != migration23Checksum() {
-		t.Fatalf("checksum=%s 期望 %s", checksum, migration23Checksum())
 	}
 }

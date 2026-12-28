@@ -98,7 +98,7 @@ func validateSpriteFiles(ctx context.Context, source *spriteSource, r *spriteRoo
 			return err
 		}
 	}
-	b, err := readSpriteBIFAsset(ctx, source, r, m)
+	b, err := readSpriteBIFAsset(ctx, source, m)
 	if err != nil {
 		return err
 	}
@@ -248,7 +248,7 @@ func ReadSpriteBIF(ctx context.Context, db *store.Store, movieID int64, generati
 	}
 	defer h.close()
 	m := h.manifest
-	b, err := readSpriteBIFAsset(ctx, h.source, h.root, m)
+	b, err := readSpriteBIFAsset(ctx, h.source, m)
 	if err != nil {
 		return nil, err
 	}
@@ -463,7 +463,7 @@ func removeSpriteDirectory(parent *os.Root, dir string, expected ...os.FileInfo)
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		valid := name == "manifest.json" || name == "manifest.json.tmp" || name == "index.bif"
+		valid := name == "manifest.json" || name == "manifest.json.tmp"
 		for i := range 6 {
 			valid = valid || name == fmt.Sprintf("sheet-%03d.jpg", i)
 		}

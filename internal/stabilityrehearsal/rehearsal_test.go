@@ -2,12 +2,14 @@
 package stabilityrehearsal
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	_ "embed"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -109,18 +111,21 @@ func scalar(t *testing.T, db *sql.DB, query string) int64 {
 	}
 	return n
 }
-func legacyFixture(t *testing.T) (string, string) {
+func baselineFixture(t *testing.T) (string, string) {
 	t.Helper()
 	root := t.TempDir()
-	path := filepath.Join(root, "legacy.sqlite")
+	path := filepath.Join(root, "baseline.sqlite")
 	lib := filepath.Join(root, "media")
 	if err := os.Mkdir(lib, 0700); err != nil {
 		t.Fatal(err)
 	}
 	put(t, filepath.Join(lib, "A.strm"), "http://127.0.0.1:1/a.mp4\n")
 	put(t, filepath.Join(lib, "A.nfo"), "<movie><title>Legacy A</title></movie>")
+	s := openStore(t, path)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
 	db := rawDB(t, path)
-	mustExec(t, db, schema13)
 	hash, err := bcrypt.GenerateFromPassword([]byte("rehearsal-password"), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
@@ -133,22 +138,14 @@ func legacyFixture(t *testing.T) (string, string) {
 		mustExec(t, db, "INSERT INTO users(id,name,password_hash,is_admin,created_at,updated_at) VALUES(?,?,?,?,?,?)", u.id, u.name, string(hash), u.admin, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
 	}
 	mustExec(t, db, "INSERT INTO libraries(id,name,path,sort_order) VALUES(11,'retained',?,3)", lib)
-	// Match the non-NULL column set written by the historical UpsertMovie path.
+	mustExec(t, db, "INSERT INTO library_paths(library_id,path,position) VALUES(11,?,0)", lib)
+	// Seed the indexed row before exercising nullable metadata.
 	mustExec(t, db, `INSERT INTO movies(id,library_id,source_path,file_mtime,source_protocol,source_container,number,status,nfo_path,output_dir,title,original_title,plot,year,premiered,rating,director,series,maker,label,genres,tags,studios,poster_path,backdrop_path,created_at,updated_at) VALUES(42,11,?,'t0','http','mp4','','success',?,?,'Legacy A','','',2026,'',0,'','','','','[]','[]','[]','','','t0','t0')`, filepath.Join(lib, "A.strm"), filepath.Join(lib, "A.nfo"), lib)
 	mustExec(t, db, `INSERT INTO user_libraries VALUES(7,11);
  INSERT INTO userdata(user_id,movie_id,position_ticks,play_count,played,last_played_at,last_stopped_ticks,is_favorite,likes,hide_from_resume) VALUES(7,42,1234567,4,1,'2026-01-02T00:00:00Z',1234000,1,1,1),(9,42,999,2,0,'2026-01-03T00:00:00Z',998,0,-1,0);
  INSERT INTO playback_sessions(user_id,session_key,movie_id,started_at,position_ticks) VALUES(7,'shared-session',42,'t0',1234567),(9,'shared-session',42,'t0',999);
  INSERT INTO playback_events(user_id,session_key,seq,kind,position_ticks,created_at) VALUES(7,'shared-session',1,'progress',1234567,'t0'),(9,'shared-session',1,'progress',999,'t0');
  INSERT INTO admin_audit_events(user_id,name,method,path,status,created_at) VALUES(500,'deleted','POST','/fixture',200,'t0');`)
-	if scalar(t, db, "SELECT max(version) FROM schema_migrations") != 13 {
-		t.Fatal("not v13")
-	}
-	if scalar(t, db, "SELECT count(*) FROM pragma_table_info('users') WHERE name='auth_generation'") != 0 {
-		t.Fatal("fixture already has v14 column")
-	}
-	if scalar(t, db, "SELECT count(*) FROM sqlite_master WHERE name IN ('scan_groups','scan_group_sources')") != 0 {
-		t.Fatal("fixture already has v16 scan tables")
-	}
 	return path, lib
 }
 func retained(t *testing.T, s *store.Store) {
@@ -195,8 +192,9 @@ func retained(t *testing.T, s *store.Store) {
 
 // Schema-legal NULL metadata is read as absent, without a data-repair migration.
 // The first incremental scan must still build its baseline from real disk inputs.
-func TestLegacyNullableMovieReadBoundary(t *testing.T) {
-	path, media := legacyFixture(t)
+func TestBaselineNullableMovieReadBoundary(t *testing.T) {
+	path, media := baselineFixture(t)
+	retained(t, openStore(t, path))
 	db := rawDB(t, path)
 	columns := []string{"file_size", "file_mtime", "source_protocol", "source_container", "number", "nfo_path", "output_dir", "title", "original_title", "plot", "year", "premiered", "rating", "director", "series", "maker", "label", "genres", "tags", "studios", "poster_path", "backdrop_path", "runtime_seconds"}
 	assignments, nullChecks := make([]string, 0, len(columns)), make([]string, 0, len(columns))
@@ -205,7 +203,7 @@ func TestLegacyNullableMovieReadBoundary(t *testing.T) {
 		nullChecks = append(nullChecks, column+" IS NULL")
 	}
 	mustExec(t, db, "UPDATE movies SET "+strings.Join(assignments, ",")+" WHERE id=42")
-	for _, stage := range []string{"upgrade", "reopen"} {
+	for _, stage := range []string{"open", "reopen"} {
 		t.Run(stage, func(t *testing.T) {
 			s := openStore(t, path)
 			version := s.Version("g:version")
@@ -214,7 +212,7 @@ func TestLegacyNullableMovieReadBoundary(t *testing.T) {
 				t.Fatalf("nullable row=%+v err=%v", m, err)
 			}
 			if scalar(t, db, "SELECT count(*) FROM movies WHERE id=42 AND "+strings.Join(nullChecks, " AND ")) != 1 {
-				t.Fatal("upgrade or read rewrote raw NULL metadata")
+				t.Fatal("startup or read rewrote raw NULL metadata")
 			}
 			if scalar(t, db, "SELECT count(*) FROM scan_groups") != 0 || s.Version("g:version") != version {
 				t.Fatal("read created a baseline or changed the index version")
@@ -382,5 +380,68 @@ func TestIncrementalBaselineAndInterruptedRerun(t *testing.T) {
 			integrity(t, filepath.Join(root, "scan.sqlite"))
 			t.Logf("%s: baseline added=%d; interrupted=%+v; recovered=%+v", mode, first.Added, r, retry)
 		})
+	}
+}
+
+func TestRejectsSchema13WithoutRewritingDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "schema13.sqlite")
+	db := rawDB(t, path)
+	mustExec(t, db, schema13)
+	mustExec(t, db, `INSERT INTO libraries(id,name,path) VALUES(11,'retained','/old-media')`)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := store.Open(path); err == nil {
+		s.Close()
+		t.Fatal("accepted v13 database")
+	} else if !strings.Contains(err.Error(), "v2.4.0 database baseline") {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("rejected database changed: %v", err)
+	}
+	var mode string
+	if err := db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "delete" {
+		t.Fatalf("rejected database journal mode = %q: %v", mode, err)
+	}
+}
+
+func TestRejectsSchema13WithUncheckpointedWAL(t *testing.T) {
+	const fixtureEnv = "EMBY_GO_TEST_UNCHECKPOINTED_SCHEMA13"
+	if path := os.Getenv(fixtureEnv); path != "" {
+		db := rawDB(t, path)
+		mustExec(t, db, `PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;`)
+		mustExec(t, db, schema13)
+		mustExec(t, db, `INSERT INTO libraries(id,name,path) VALUES(11,'retained','/old-media')`)
+		// Model an abrupt exit: do not close SQLite or checkpoint its WAL.
+		os.Exit(0)
+	}
+	path := filepath.Join(t.TempDir(), "schema13.db")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRejectsSchema13WithUncheckpointedWAL$")
+	cmd.Env = append(os.Environ(), fixtureEnv+"="+path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("create WAL fixture: %v\n%s", err, out)
+	}
+	before := make(map[string][]byte)
+	for _, file := range []string{path, path + "-wal"} {
+		data, err := os.ReadFile(file)
+		if err != nil || len(data) == 0 {
+			t.Fatalf("read fixture %s: %v", file, err)
+		}
+		before[file] = data
+	}
+	if s, err := store.Open(path); err == nil {
+		s.Close()
+		t.Fatal("accepted v13 database with uncheckpointed WAL")
+	} else if !strings.Contains(err.Error(), "v2.4.0 database baseline") {
+		t.Fatal(err)
+	}
+	for file, want := range before {
+		got, err := os.ReadFile(file)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("rejected database changed %s: %v", file, err)
+		}
 	}
 }

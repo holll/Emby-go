@@ -153,23 +153,4 @@ func TestTokensAndAPIKeysBindUsers(t *testing.T) {
 	}
 }
 
-func TestMigrationCopiesLegacyAdministrator(t *testing.T) {
-	s := openUsersStore(t)
-	if err := s.InitializeAdministrator("admin", "admin-password-1"); err != nil {
-		t.Fatal(err)
-	}
-	var adminCount int
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM users WHERE id=1 AND is_admin=1").Scan(&adminCount); err != nil || adminCount != 1 {
-		t.Fatalf("adminCount=%d err=%v", adminCount, err)
-	}
-	// 迁移从 administrators 复制而不是覆盖：把 users 清空后用旧表重建一次。
-	if _, err := s.db.Exec("DELETE FROM users; INSERT INTO users(id,name,password_hash,is_admin,created_at,updated_at) SELECT id,username,password_hash,1,created_at,created_at FROM administrators WHERE id=1"); err != nil {
-		t.Fatal(err)
-	}
-	u, err := s.UserByID(1)
-	if err != nil || u.Name != "admin" || !u.IsAdmin {
-		t.Fatalf("u=%+v err=%v", u, err)
-	}
-}
-
 func zeroTime() (t time.Time) { return }

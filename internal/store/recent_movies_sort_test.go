@@ -7,14 +7,11 @@ import (
 	"testing"
 )
 
-func TestRecentMoviesSortMigration(t *testing.T) {
+func TestRecentMoviesSortUsesBaselineIndexes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "recent.db")
 	s := versionStore(t, path)
-	// Recreate a v25 database with dense timestamp ties and all visibility states.
+	// Dense timestamp ties and all visibility states.
 	for _, stmt := range []string{
-		`DROP INDEX idx_movies_visible_recent`,
-		`DROP INDEX idx_movies_visible_library_recent`,
-		`DELETE FROM schema_migrations WHERE version=26`,
 		`INSERT INTO libraries(id,name,path) VALUES(1,'one','/one'), (2,'two','/two')`,
 		`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1200)
 		 INSERT INTO movies(id,library_id,source_path,status,title,created_at,updated_at)
