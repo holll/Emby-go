@@ -1574,16 +1574,17 @@ func (a *App) itemsQuery(c *gin.Context) {
 	boxsetWanted := false
 	movieWanted := false
 	unsupportedOnly := true
-	for _, t := range include {
+	for _, rawType := range include {
+		t := strings.ToLower(rawType)
 		switch t {
-		case "Movie", "Video":
+		case "movie", "video":
 			movieWanted = true
 			unsupportedOnly = false
-		case "BoxSet":
+		case "boxset":
 			boxsetWanted = true
 			unsupportedOnly = false
-		case "Genre", "Tag", "Studio", "Person":
-			virtual = append(virtual, t)
+		case "genre", "tag", "studio", "person":
+			virtual = append(virtual, strings.ToUpper(t[:1])+t[1:])
 			unsupportedOnly = false
 		}
 	}

@@ -96,9 +96,11 @@ func TestMovieParentRoundTrip(t *testing.T) {
 				t.Fatalf("parent %s absent from views %+v", want, views)
 			}
 			for _, parent := range []string{want, strconv.FormatInt(lib.ID, 10)} {
-				movies := list(prefix+"/Users/1/Items?IncludeItemTypes=Movie&ParentId="+parent, token)
-				if len(movies) != 1 || movies[0].ID != strconv.FormatInt(ids[i], 10) || movies[0].Parent != want {
-					t.Fatalf("parent=%s crossed library or changed legacy query: %+v", parent, movies)
+				for _, itemType := range []string{"Movie", "movie"} {
+					movies := list(prefix+"/Users/1/Items?IncludeItemTypes="+itemType+"&ParentId="+parent, token)
+					if len(movies) != 1 || movies[0].ID != strconv.FormatInt(ids[i], 10) || movies[0].Parent != want {
+						t.Fatalf("parent=%s itemType=%s crossed library or changed legacy query: %+v", parent, itemType, movies)
+					}
 				}
 			}
 		}
