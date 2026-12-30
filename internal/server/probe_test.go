@@ -84,8 +84,8 @@ func TestMediaProbe(t *testing.T) {
 	if resp, _ := call("POST", "/api/admin/libraries", token, libBody); resp.StatusCode != http.StatusOK {
 		t.Fatalf("add library: %d", resp.StatusCode)
 	}
-	if resp, scan := call("POST", "/api/admin/scan", token, ""); resp.StatusCode != http.StatusOK || scan["success"].(float64) != 2 {
-		t.Fatalf("scan: status=%d body=%v", resp.StatusCode, scan)
+	if scan := requireScan(t, ts, token).Result; scan.Success != 2 {
+		t.Fatalf("scan: %+v", scan)
 	}
 
 	// 直接按磁盘路径取条目 id：a 缺流信息、b 已带 streamdetails、c 是待补录。

@@ -17,10 +17,7 @@ import (
 // Hashes are immutable; stores, users and credentials are never shared by tests.
 var fixturePasswordHashes sync.Map
 
-// seedFixtureUser inserts setup-only users into an already migrated store. The
-// first auto-allocated ID is 1; its legacy administrator row is kept consistent
-// with InitializeAdministrator when it is an administrator. This is not a
-// replacement for tests of initialization, user creation or password updates.
+// seedFixtureUser inserts setup-only users, not a substitute for testing initialization.
 func seedFixtureUser(t *testing.T, a *App, name, password string, admin bool) store.User {
 	t.Helper()
 	hash, ok := fixturePasswordHashes.Load(password)
@@ -36,26 +33,13 @@ func seedFixtureUser(t *testing.T, a *App, name, password string, admin bool) st
 		t.Fatal(err)
 	}
 	defer fixture.Close()
-	tx, err := fixture.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
 	now := time.Now().UTC().Format(time.RFC3339)
-	result, err := tx.Exec("INSERT INTO users(name,password_hash,is_admin,created_at,updated_at) VALUES(?,?,?,?,?)", name, hash.(string), admin, now, now)
+	result, err := fixture.Exec("INSERT INTO users(name,password_hash,is_admin,created_at,updated_at) VALUES(?,?,?,?,?)", name, hash.(string), admin, now, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
-		t.Fatal(err)
-	}
-	if id == 1 && admin {
-		if _, err := tx.Exec("INSERT INTO administrators(id,username,password_hash,created_at) VALUES(1,?,?,?)", name, hash.(string), now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	if id == 1 && admin {
@@ -101,8 +85,9 @@ func TestFixtureUserSetupMaintainsIsolationAndCredentials(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var name, hash, userHash, journal string
-		err = fixture.QueryRow("SELECT a.username,a.password_hash,u.password_hash FROM administrators a JOIN users u ON u.id=a.id WHERE a.id=1").Scan(&name, &hash, &userHash)
+		var hash, journal string
+		var legacyRows int
+		err = fixture.QueryRow("SELECT password_hash,(SELECT COUNT(*) FROM administrators) FROM users WHERE id=1").Scan(&hash, &legacyRows)
 		if err == nil {
 			err = fixture.QueryRow("PRAGMA journal_mode").Scan(&journal)
 		}
@@ -110,8 +95,8 @@ func TestFixtureUserSetupMaintainsIsolationAndCredentials(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if name != owner.Name || hash != userHash || journal != "wal" {
-			t.Fatalf("fixture legacy compatibility/WAL: name=%q matching_hash=%v journal=%q", name, hash == userHash, journal)
+		if legacyRows != 0 || journal != "wal" {
+			t.Fatalf("legacy administrator rows=%d journal=%q", legacyRows, journal)
 		}
 		if cost, err := bcrypt.Cost([]byte(hash)); err != nil || cost != bcrypt.MinCost {
 			t.Fatalf("fixture-only bcrypt cost=%d err=%v", cost, err)

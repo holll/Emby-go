@@ -593,7 +593,7 @@ func TestScanCrossLibraryMoveInvalidatesPreviousBaseline(t *testing.T) {
 			s, lib := scanFixture(t)
 			m := scanMovie(lib, "/shared.strm")
 			r := commitScan(t, s, lib, "old", []ScanGroupMovie{m}, []ScanGroupSource{{Path: m.Movie.SourcePath}})
-			next, err := s.AddLibrary("next", "/next")
+			next, err := s.AddLibrary("next", t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}

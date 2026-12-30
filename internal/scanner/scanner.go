@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 
-	"emby-go/internal/imageutil"
 	"emby-go/internal/nfo"
 	"emby-go/internal/regularfile"
 	"emby-go/internal/store"
@@ -102,7 +101,6 @@ type candidate struct {
 // 现状重建索引，不该把人工录入降级成自动刮削结果，所以命中的条目保留 manual。
 type scanOptions struct {
 	manualPaths    map[string]bool
-	indexedSources *[]string
 	nonDestructive bool
 }
 
@@ -166,9 +164,8 @@ func rescanOne(s *store.Store, lib store.Library, strmPath string, nonDestructiv
 	if versionGroup {
 		return scanSingleGroup(context.Background(), s, lib, group[0].groupKey, group, manualPaths, nonDestructive)
 	}
-	opts := scanOptions{manualPaths: manualPaths, indexedSources: &result.IndexedSources, nonDestructive: nonDestructive}
-	paths := make(map[string]struct{})
-	if err := scanGroup(s, lib, group, opts, &result, paths); err != nil {
+	opts := scanOptions{manualPaths: manualPaths, nonDestructive: nonDestructive}
+	if err := scanGroup(s, lib, group, opts, &result); err != nil {
 		if errors.Is(err, ErrSourceTooLarge) || errors.Is(err, nfo.ErrTooLarge) || errors.Is(err, regularfile.ErrNotRegular) {
 			result.Skipped += len(group)
 			result.Incomplete = true
@@ -218,10 +215,14 @@ func versionMarkLabel(mark string) string {
 	return ""
 }
 
+var bonusVersionFolder = regexp.MustCompile(`^[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*-[0-9]+$`)
+
 // alternateVersionName maps a sibling STRM stem to a recognized same-directory
-// version label. Only exact <folder>-C / <folder>-UC / <folder>-U and Emby's
-// "<folder> - <label>" form join the version group.
+// version label. A bonus V must immediately follow the numeric part of a catalog number.
 func alternateVersionName(stem, folder string) (name, mark string, ok bool) {
+	if stem == folder+"V" && bonusVersionFolder.MatchString(folder) {
+		return "特典版", "", true
+	}
 	for _, suffix := range []string{"-C", "-UC", "-U"} {
 		if strings.EqualFold(stem, folder+suffix) {
 			mark = strings.ToUpper(suffix[1:])
@@ -253,6 +254,31 @@ func VersionDisplayName(sourcePath string) (string, bool) {
 	stem := strings.TrimSuffix(filepath.Base(sourcePath), filepath.Ext(sourcePath))
 	name, _, ok := alternateVersionName(stem, filepath.Base(filepath.Dir(sourcePath)))
 	return name, ok
+}
+
+// IsUnmarkedSTRM distinguishes an ordinary single source from a named
+// version or CD part. It does not imply that a source joins a version group.
+func IsUnmarkedSTRM(sourcePath string) bool {
+	ext := filepath.Ext(sourcePath)
+	if !strings.EqualFold(ext, ".strm") {
+		return false
+	}
+	stem := strings.TrimSuffix(filepath.Base(sourcePath), ext)
+	if stem == "" || cdPartPattern.MatchString(stem) {
+		return false
+	}
+	if base, label, ok := strings.Cut(stem, " - "); ok && base != "" && strings.TrimSpace(label) != "" {
+		return false
+	}
+	if i := strings.LastIndexByte(stem, '-'); i > 0 {
+		if _, _, marked := alternateVersionName(stem, stem[:i]); marked {
+			return false
+		}
+	}
+	if strings.HasSuffix(stem, "V") || strings.HasSuffix(stem, "v") {
+		return !bonusVersionFolder.MatchString(strings.TrimSuffix(stem[:len(stem)-1], "-"))
+	}
+	return true
 }
 
 // assignVersionGroups marks the folder's version family: the exact-name main
@@ -391,11 +417,11 @@ func containerForSource(raw string) string {
 
 // scanGroup shares CD stacking between legacy single-file reindexing.
 // Progress reporting and missing-source reconciliation remain with the caller.
-func scanGroup(s *store.Store, lib store.Library, group []candidate, opts scanOptions, result *Result, paths map[string]struct{}) error {
+func scanGroup(s *store.Store, lib store.Library, group []candidate, opts scanOptions, result *Result) error {
 	primary, parts, ok := stackedGroup(group)
 	if !ok {
 		for _, item := range group {
-			if err := scanCandidate(s, lib, item, nil, opts, result, paths); err != nil {
+			if err := scanCandidate(s, lib, item, nil, opts, result); err != nil {
 				if errors.Is(err, ErrSourceTooLarge) || errors.Is(err, nfo.ErrTooLarge) || errors.Is(err, regularfile.ErrNotRegular) {
 					// Without CD1 these are independent rows, not a stack.
 					result.Skipped++
@@ -416,12 +442,10 @@ func scanGroup(s *store.Store, lib store.Library, group []candidate, opts scanOp
 		}
 		partPaths = append(partPaths, part.path)
 	}
-	return scanCandidate(s, lib, primary, partPaths, opts, result, paths)
+	return scanCandidate(s, lib, primary, partPaths, opts, result)
 }
 
-func scanCandidate(s *store.Store, lib store.Library, item candidate, additionalParts []string, opts scanOptions, result *Result, paths map[string]struct{}) error {
-	paths[item.path] = struct{}{}
-	movie := store.Movie{LibraryID: lib.ID, SourcePath: item.path, OutputDir: filepath.Dir(item.path), Status: "pending", AdditionalParts: additionalParts}
+func scanCandidate(s *store.Store, lib store.Library, item candidate, additionalParts []string, opts scanOptions, result *Result) error {
 	line, hash, err := ReadSourceWithHash(item.path)
 	if err != nil {
 		if errors.Is(err, ErrSourceTooLarge) || errors.Is(err, regularfile.ErrNotRegular) {
@@ -432,39 +456,20 @@ func scanCandidate(s *store.Store, lib store.Library, item candidate, additional
 		// the end and never run missing-source cleanup on this inventory.
 		return nil
 	}
-	setSource(&movie, line)
-	var actors []store.ActorRef
-	// Retain legacy discovery precedence: existing registered CD1 sidecars
-	// must still be read after edits even if a shared NFO also exists.
-	// New stacks without a sidecar are written to the shared path.
-	nfoPath := nfo.SidecarPath(item.path, false)
-	meta, nfoErr := nfo.Read(nfoPath)
-	if errors.Is(nfoErr, nfo.ErrTooLarge) || errors.Is(nfoErr, regularfile.ErrNotRegular) {
-		return nfoErr
-	}
-	// 记住「文件在但读不出来」的候选；只有回退到共享 NFO 并读成功才清掉。
-	unreadablePath, unreadableErr := "", error(nil)
-	if nfoErr != nil && !errors.Is(nfoErr, os.ErrNotExist) {
-		unreadablePath, unreadableErr = nfoPath, nfoErr
-	}
-	if len(additionalParts) > 0 {
-		// Library scans fingerprint both sidecars even when CD1's wins.
-		// Enforce the same size boundary before any single-row mutation,
-		// while retaining the existing metadata/fallback error policy.
-		sharedPath := nfo.SidecarPath(item.path, true)
-		sharedMeta, sharedErr := nfo.Read(sharedPath)
-		if errors.Is(sharedErr, nfo.ErrTooLarge) || errors.Is(sharedErr, regularfile.ErrNotRegular) {
-			return sharedErr
+	// Even if CD1 wins or the source is non-HTTP, both stack dependencies
+	// must pass the size/type checks before any single-row mutation.
+	var sidecars [2]scanSidecar
+	for i := range sidecars {
+		if i == 1 && len(additionalParts) == 0 {
+			break
 		}
-		if nfoErr != nil {
-			nfoPath, meta, nfoErr = sharedPath, sharedMeta, sharedErr
-			switch {
-			case nfoErr == nil:
-				unreadablePath, unreadableErr = "", nil
-			case !errors.Is(nfoErr, os.ErrNotExist):
-				unreadablePath, unreadableErr = nfoPath, nfoErr
-			}
+		path := nfo.SidecarPath(item.path, i == 1)
+		data, err := nfo.ReadFile(path)
+		if errors.Is(err, nfo.ErrTooLarge) || errors.Is(err, regularfile.ErrNotRegular) {
+			return err
 		}
+		// Other read failures are per-movie notes here, not inventory failures.
+		sidecars[i] = scanSidecar{path: path, present: !errors.Is(err, os.ErrNotExist), data: data, readErr: err}
 	}
 	// Non-HTTP sources keep their existing removal policy, but only after
 	// dependencies have passed the size boundary, like library scans.
@@ -483,56 +488,77 @@ func scanCandidate(s *store.Store, lib store.Library, item candidate, additional
 		result.Skipped++
 		return nil
 	}
-	if nfoErr == nil {
-		applyMeta(&movie, meta, nfoPath, line, hash)
-		// NFO 的 <actor><thumb> 是头像真源：一并带进索引，删库重建后仍可恢复。
-		for _, actor := range meta.Actors {
-			actors = append(actors, store.ActorRef{Name: actor.Name, AvatarURL: strings.TrimSpace(actor.Thumb)})
-		}
-		// 图片与元数据同一趟写入，避免成功影片入库两次。
-		// 人工录入的分类要留住：扫库/重扫不覆盖已有的 manual，
-		// 只有自动刮削成功（Apply 写入后由调用方显式改状态）才会变成已刮削。
-		if opts.manualPaths[item.path] {
-			movie.Status = "manual"
-		}
-	}
-	// Artwork exists independently of NFO metadata, including pending movies.
-	movie.PosterPath = imageutil.FindMoviePoster(movie.OutputDir, movie.SourcePath)
-	movie.BackdropPath = imageutil.FindImage(movie.OutputDir, "fanart")
-	movie.LandscapePath = imageutil.FindImage(movie.OutputDir, "landscape")
-	extra, err := extraBackdropSnapshots(movie.OutputDir, movie.SourcePath)
+	record := recordPlan{movie: store.Movie{
+		LibraryID: lib.ID, SourcePath: item.path, OutputDir: filepath.Dir(item.path),
+		Status: "pending", AdditionalParts: additionalParts,
+	}}
+	images, err := orderedArtwork(record.movie.OutputDir, item.path, false)
 	if err != nil {
 		return err
 	}
-	for _, image := range extra {
-		movie.ExtraBackdrops = append(movie.ExtraBackdrops, image.Path)
-	}
-	if unreadablePath != "" {
+	record.applyMetadata(line, hash, opts.manualPaths[item.path], sidecars[:], images)
+	if record.metaUnreadable {
 		// 侧车存在但读不出来：这不是「删掉元数据」的信号。已索引的行保留旧元数据
 		// 与可见状态，只跟随文件刷新派生列；原因写进 last_scrape_error。
-		if err := s.IndexMovieUnreadableNFO(movie, item.info.Size(), item.info.ModTime(), nfoNote(unreadablePath, unreadableErr)); err != nil {
+		if err := s.IndexMovieUnreadableNFO(record.movie, item.info.Size(), item.info.ModTime(), record.metaError); err != nil {
 			return err
 		}
 		result.UnreadableNFO++
 		return nil
 	}
-	id, err := s.IndexMovie(movie, item.info.Size(), item.info.ModTime(), actors)
-	if err != nil {
+	if _, err := s.IndexMovie(record.movie, item.info.Size(), item.info.ModTime(), record.actors); err != nil {
 		return err
 	}
-	if nfoErr == nil {
-		// 读取成功：清掉上一轮留下的「NFO 不可读」备注，刮削结论不受影响。
-		if err := s.ClearScanNFONote(id); err != nil {
-			return err
-		}
+	if record.movie.NFOPath != "" {
 		result.Success++
-		if opts.indexedSources != nil {
-			*opts.indexedSources = append(*opts.indexedSources, item.path)
-		}
+		result.IndexedSources = append(result.IndexedSources, item.path)
 	} else {
 		result.Pending++
 	}
 	return nil
+}
+
+// scanSidecar 仅携带读取结果，不复制整库指纹和刮削刷新缓存的解析对象。
+type scanSidecar struct {
+	path    string
+	present bool
+	data    []byte
+	readErr error
+}
+
+// applyMetadata 只投影已读取的输入，不决定分组、提交或清理。图片独立于 NFO，
+// 即使待补录也要保留；CD1 优先，只有共享侧车可读才消除前一个错误。
+func (r *recordPlan) applyMetadata(line, hash string, manual bool, sidecars []scanSidecar, images []imageSnapshot) {
+	setSource(&r.movie, line)
+	applyArtworkSnapshots(&r.movie, images)
+	var badPath string
+	var badErr error
+	for _, file := range sidecars {
+		if !file.present {
+			continue
+		}
+		var meta nfo.MovieMeta
+		err := file.readErr
+		if err == nil {
+			meta, err = nfo.ReadBytes(file.data)
+		}
+		if err != nil {
+			badPath, badErr = file.path, err
+			continue
+		}
+		applyMeta(&r.movie, meta, file.path, line, hash)
+		if manual {
+			r.movie.Status = "manual"
+		}
+		for _, actor := range meta.Actors {
+			r.actors = append(r.actors, store.ActorRef{Name: actor.Name, AvatarURL: strings.TrimSpace(actor.Thumb)})
+		}
+		return
+	}
+	if badErr != nil {
+		r.metaUnreadable = true
+		r.metaError = nfoNote(badPath, badErr)
+	}
 }
 
 // nfoNote 描述一次「文件在但读不出来」的原因，供 last_scrape_error 展示。

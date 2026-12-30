@@ -92,6 +92,8 @@ test('暂停与hidden中止请求且无自动轮询，手工单次更新保持�
   const first = env.calls[0][1].signal; env.click('pause'); await flush(); assert.equal(first.aborted, true); assert.equal(env.timers.size, 0);
   pending(snapshot()); await flush(); assert.equal(env.node('p95').textContent, ''); await env.tick(60000); assert.equal(env.calls.length, 1);
   env.click('refresh'); await flush(); assert.equal(env.calls.length, 2); pending(snapshot()); await flush(); await env.tick(60000); assert.equal(env.calls.length, 2);
+  await env.visible(false); await env.visible(true);
+  assert.match(env.node('summary-note').textContent, /已暂停/);
   assert.match(env.node('state').textContent, /已暂停/); env.click('pause'); await flush(); assert.equal(env.calls.length, 3);
   await env.visible(false); assert.equal(env.calls[2][1].signal.aborted, true); assert.equal(env.timers.size, 0);
   await env.visible(true); assert.equal(env.calls.length, 4); env.stop(); await flush(); assert.equal(env.timers.size, 0); assert.equal(env.events.size, 0);
@@ -154,9 +156,13 @@ test('媒体摘要局部失败不阻断HTTP/runtime，保留缓存标过期且�
     return data;
   });
   await flush(); assert.equal(env.node('requests').textContent, '100'); assert.match(env.node('media').innerHTML, /暂无可用/); assert.doesNotMatch(env.node('media').innerHTML, /<strong>0/);
+  assert.equal(env.node('total-count').textContent,'—'); assert.match(env.node('summary-note').textContent,/不可用/);
   await env.tick(5000); const cached = env.node('media').innerHTML; assert.match(cached, /<strong>20/); assert.doesNotMatch(env.node('media-updated').textContent, /过期/);
+  assert.equal(env.node('total-count').textContent,'25'); assert.equal(env.node('summary-note').textContent,'');
   await env.tick(5000); assert.equal(env.node('requests').textContent, '300'); assert.equal(env.node('media').innerHTML, cached); assert.match(env.node('media-updated').textContent, /已过期/); assert.equal(env.root.classList.contains('is-stale'), false);
-  await env.tick(5000); assert.match(env.node('media').innerHTML, /暂无可用/); assert.equal(env.node('requests').textContent, '400'); env.stop();
+  assert.equal(env.node('pending-count').textContent,'3'); assert.match(env.node('summary-note').textContent,/已过期/);
+  await env.tick(5000); assert.match(env.node('media').innerHTML, /暂无可用/); assert.equal(env.node('requests').textContent, '400');
+  assert.equal(env.node('pending-count').textContent,'—'); assert.match(env.node('summary-note').textContent,/不可用/); env.stop();
 });
 
 test('服务端available=true/stale=true保留旧媒体时间，恢复成功才去掉过期提示', async () => {

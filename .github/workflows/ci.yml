@@ -46,6 +46,9 @@ jobs:
           set -o pipefail
           go test -count=1 ./... 2>&1 | tee /tmp/test.log
 
+      - name: Release login formats
+        run: go test -tags=nomsgpack -count=1 ./internal/server -run '^TestNoMsgpackLoginFormats$'
+
       # 失败时把具体测试名写进 annotations，便于在没有日志下载权限时定位。
       - name: Test failure details
         if: failure()

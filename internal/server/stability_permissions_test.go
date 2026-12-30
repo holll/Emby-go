@@ -30,7 +30,6 @@ func TestStabilityPermissionsAdmissionMatrix(t *testing.T) {
 		name, path, body string
 		handler          gin.HandlerFunc
 	}{
-		{"scan", "/scan", "", a.adminScan},
 		{"async-scan", "/tasks/scan", "", a.adminSubmitScan},
 		{"reindex", "/reindex", "", a.adminReindex},
 		{"probe", "/probe/media", "{}", a.adminProbeMedia},

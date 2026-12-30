@@ -11,6 +11,7 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,13 +36,27 @@ const (
 	StatusSkipped = "skipped"
 )
 
+// Params 在 HTTP 和数据库两个入口保留原始数字，避免大库 ID 舍入到另一库。
+type Params map[string]any
+
+func (p *Params) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var values map[string]any
+	if err := dec.Decode(&values); err != nil || values == nil {
+		return errors.New("计划任务参数必须是 JSON 对象")
+	}
+	*p = values
+	return nil
+}
+
 // Task 一次计划任务的运行期视图（Params 已从 JSON 解码）。
 type Task struct {
 	ID     int64
 	Name   string
 	Type   string
 	Cron   string
-	Params map[string]any
+	Params Params
 }
 
 // Runner 执行一次任务；返回 ErrBusy 表示跳过，其它错误记为失败。
@@ -62,11 +77,8 @@ type Scheduler struct {
 	entries   map[int64]cron.EntryID
 	schedules map[int64]cron.Schedule
 
-	// running 记录正在执行的任务 id：调度器层保证同一任务永不重入，
-	// 即使 Runner 内部的互斥检查存在 TOCTOU 窗口（到点与「立即执行」并发）。
-	// runningAt 保存每轮开始时间，管理端据此显示「已运行多久」。
+	// runningAt 的键用于阻止定时和立即执行重入，值供管理端计算运行时长。
 	runMu     sync.Mutex
-	running   map[int64]bool
 	runningAt map[int64]time.Time
 }
 
@@ -79,7 +91,6 @@ func New(ctx context.Context, st *store.Store, runner Runner) *Scheduler {
 		ctx:       ctx,
 		entries:   make(map[int64]cron.EntryID),
 		schedules: make(map[int64]cron.Schedule),
-		running:   make(map[int64]bool),
 		runningAt: make(map[int64]time.Time),
 		cron: cron.New(
 			cron.WithChain(cron.Recover(slogCronLogger{logger})),
@@ -121,8 +132,8 @@ func (s *Scheduler) Reload() error {
 			continue
 		}
 		if err := s.registerLocked(t); err != nil {
-			// 表达式非法（如手工改库）不该拖垮整个调度：跳过并留日志，其余任务照常。
-			slog.Warn("计划任务表达式非法，已跳过调度", "task_id", t.ID, "name", t.Name, "cron", t.Cron, "error", err)
+			// 配置非法（如手工改库）不该拖垮整个调度：跳过并留日志，其余任务照常。
+			slog.Warn("计划任务配置非法，已跳过调度", "task_id", t.ID, "name", t.Name, "cron", t.Cron, "error", err)
 		}
 	}
 	slog.Info("计划任务已装载", "total", len(tasks), "scheduled", len(s.entries))
@@ -135,7 +146,10 @@ func (s *Scheduler) registerLocked(t store.ScheduledTask) error {
 	if err != nil {
 		return err
 	}
-	task := toTask(t)
+	task, err := toTask(t)
+	if err != nil {
+		return err
+	}
 	entryID := s.cron.Schedule(schedule, cron.FuncJob(func() { s.fire(task) }))
 	s.entries[t.ID] = entryID
 	s.schedules[t.ID] = schedule
@@ -146,17 +160,15 @@ func (s *Scheduler) registerLocked(t store.ScheduledTask) error {
 func (s *Scheduler) acquire(id int64) bool {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
-	if s.running[id] {
+	if _, running := s.runningAt[id]; running {
 		return false
 	}
-	s.running[id] = true
 	s.runningAt[id] = time.Now()
 	return true
 }
 
 func (s *Scheduler) release(id int64) {
 	s.runMu.Lock()
-	delete(s.running, id)
 	delete(s.runningAt, id)
 	s.runMu.Unlock()
 }
@@ -172,9 +184,7 @@ func (s *Scheduler) MarkStarted(id int64) {
 func (s *Scheduler) Running() map[int64]time.Time {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
-	out := make(map[int64]time.Time, len(s.runningAt))
-	maps.Copy(out, s.runningAt)
-	return out
+	return maps.Clone(s.runningAt)
 }
 
 // taskParams 把任务参数渲染成稳定的键值串（json.Marshal 对 map 键排序），
@@ -241,11 +251,15 @@ func (s *Scheduler) RunNow(id int64) error {
 	if err := Validate(stored.Cron); err != nil {
 		return fmt.Errorf("cron 表达式非法: %w", err)
 	}
+	task, err := toTask(stored)
+	if err != nil {
+		return err
+	}
 	if !s.acquire(id) {
 		return ErrBusy
 	}
 	defer s.release(id)
-	s.fireLocked(toTask(stored))
+	s.fireLocked(task)
 	return nil
 }
 
@@ -284,10 +298,10 @@ func Validate(expr string) error {
 	return err
 }
 
-func toTask(stored store.ScheduledTask) Task {
-	params := map[string]any{}
-	if stored.Params != "" {
-		_ = json.Unmarshal([]byte(stored.Params), &params)
+func toTask(stored store.ScheduledTask) (Task, error) {
+	var params Params
+	if err := json.Unmarshal([]byte(stored.Params), &params); err != nil {
+		return Task{}, fmt.Errorf("计划任务参数非法: %w", err)
 	}
-	return Task{ID: stored.ID, Name: stored.Name, Type: stored.Type, Cron: stored.Cron, Params: params}
+	return Task{ID: stored.ID, Name: stored.Name, Type: stored.Type, Cron: stored.Cron, Params: params}, nil
 }

@@ -97,7 +97,11 @@ func TestScrapeIndexRefreshFailureIsNotSuccess(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := a.beginScrape("scrape", 1); err != nil {
+			total, err := a.db.CountMoviesForScrape(lib.ID, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.beginScrape("scrape", total); err != nil {
 				t.Fatalf("begin failed: %v", err)
 			}
 			backend := scrapeIndexBackend(t, a, canceled)

@@ -3,6 +3,7 @@ package nfo
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -22,16 +23,25 @@ type TranslationSnapshot struct {
 	PlotLocked      bool
 	SortTitleLocked bool
 	path            string
-	fields          map[string]string
+	fields          map[string]*scalarField
 }
 
-func translationBlocks(text, tag string) string {
-	var b strings.Builder
-	for _, e := range elementsNamed(text, tag) {
-		b.WriteString(text[e.start:e.end])
-		b.WriteByte(0)
+func translationSnapshot(path, text string) (TranslationSnapshot, []directElement, int, error) {
+	fields := map[string]*scalarField{
+		"originaltitle": {}, "title": {}, "sorttitle": {}, "plot": {}, "num": {},
+		"lockedfields": {}, "lockdata": {},
 	}
-	return b.String()
+	elements, closing, err := movieElements(text, fields)
+	if err != nil {
+		return TranslationSnapshot{}, nil, 0, err
+	}
+	locks := lockedFieldTags(fields["lockedfields"].value, fields["lockdata"].value)
+	return TranslationSnapshot{
+		OriginalTitle: fields["originaltitle"].value, Title: fields["title"].value,
+		SortTitle: fields["sorttitle"].value, Plot: fields["plot"].value, Number: fields["num"].value,
+		TitleLocked: locks["title"], PlotLocked: locks["plot"], SortTitleLocked: locks["sorttitle"],
+		path: path, fields: fields,
+	}, elements, closing, nil
 }
 
 // ReadTranslationSnapshot holds the normal NFO path lock only for the read, not
@@ -42,16 +52,8 @@ func ReadTranslationSnapshot(path string) (TranslationSnapshot, error) {
 	if err != nil {
 		return TranslationSnapshot{}, err
 	}
-	text := string(raw)
-	if _, err := findClosingMovie(text); err != nil {
-		return TranslationSnapshot{}, err
-	}
-	locks := lockedTags(text, false)
-	snap := TranslationSnapshot{OriginalTitle: ScrapedTagValue(text, "originaltitle"), Title: ScrapedTagValue(text, "title"), SortTitle: ScrapedTagValue(text, "sorttitle"), Plot: ScrapedTagValue(text, "plot"), Number: ScrapedTagValue(text, "num"), TitleLocked: locks["title"], PlotLocked: locks["plot"], SortTitleLocked: locks["sorttitle"], path: path, fields: make(map[string]string)}
-	for _, tag := range []string{"originaltitle", "title", "sorttitle", "plot", "num", "lockedfields", "lockdata"} {
-		snap.fields[tag] = translationBlocks(text, tag)
-	}
-	return snap, nil
+	snap, _, _, err := translationSnapshot(path, string(raw))
+	return snap, err
 }
 
 // CommitTranslation rechecks selected sources, destinations and locks under the
@@ -71,7 +73,8 @@ func CommitTranslation(ctx context.Context, path string, snap TranslationSnapsho
 		return false, err
 	}
 	text := string(raw)
-	if _, err := findClosingMovie(text); err != nil {
+	current, elements, closing, err := translationSnapshot(path, text)
+	if err != nil {
 		return false, err
 	}
 	tags := []string{"lockedfields", "lockdata"}
@@ -85,29 +88,39 @@ func CommitTranslation(ctx context.Context, path string, snap TranslationSnapsho
 		tags = append(tags, "plot")
 	}
 	for _, tag := range tags {
-		if translationBlocks(text, tag) != snap.fields[tag] {
+		if !slices.Equal(current.fields[tag].blocks, snap.fields[tag].blocks) {
 			return false, ErrTranslationConflict
 		}
 	}
-	locks := lockedTags(text, false)
+	if (title != "" && current.TitleLocked) || (plot != "" && current.PlotLocked) {
+		return false, ErrTranslationConflict
+	}
+	// 原偏移只用于本次重读的文本。先插末尾缺失项，再从后向前替换全部同名块。
+	replacements := make(map[string]string)
+	var missing []string
 	indent := childIndent(text)
-	if title != "" {
-		if locks["title"] {
-			return false, ErrTranslationConflict
+	for _, tag := range []string{"title", "sorttitle", "plot"} {
+		value := title
+		if tag == "plot" {
+			value = plot
 		}
-		if ScrapedTagValue(text, "title") != title {
-			text = upsertScalar(text, "title", title, indent)
+		field := current.fields[tag]
+		if value == "" || field.value == value || (tag == "sorttitle" && current.SortTitleLocked) {
+			continue
 		}
-		if !locks["sorttitle"] && ScrapedTagValue(text, "sorttitle") != title {
-			text = upsertScalar(text, "sorttitle", title, indent)
+		block := "<" + tag + ">" + escape(value) + "</" + tag + ">"
+		if len(field.blocks) == 0 {
+			missing = append(missing, indent+block)
+		} else {
+			replacements[tag] = block
 		}
 	}
-	if plot != "" {
-		if locks["plot"] {
-			return false, ErrTranslationConflict
-		}
-		if ScrapedTagValue(text, "plot") != plot {
-			text = upsertScalar(text, "plot", plot, indent)
+	if len(missing) != 0 {
+		text = insertAtClosing(text, closing, strings.Join(missing, "\n"))
+	}
+	for _, e := range slices.Backward(elements) {
+		if block, ok := replacements[e.name.Local]; ok && e.name.Space == "" {
+			text = text[:e.start] + block + text[e.end:]
 		}
 	}
 	if err := ctx.Err(); err != nil {

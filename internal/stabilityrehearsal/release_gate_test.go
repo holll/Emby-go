@@ -60,7 +60,11 @@ func TestReleaseRequiresSameCommitCI(t *testing.T) {
 	if !ok || len(ci.Jobs) != 1 || core.If != "" {
 		t.Fatal("CI must contain only one unconditional core Go gate")
 	}
-	for _, command := range []string{"test -z \"$(gofmt -l .)\"", "go build ./...", "go vet ./...", "go test -count=1 ./... 2>&1 | tee /tmp/test.log"} {
+	for _, command := range []string{
+		"test -z \"$(gofmt -l .)\"", "go build ./...", "go vet ./...",
+		"go test -count=1 ./... 2>&1 | tee /tmp/test.log",
+		"go test -tags=nomsgpack -count=1 ./internal/server -run '^TestNoMsgpackLoginFormats$'",
+	} {
 		found := false
 		for _, s := range core.Steps {
 			for line := range strings.SplitSeq(s.Run, "\n") {

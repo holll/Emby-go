@@ -67,6 +67,20 @@ func TestMediaSourceDisplayName(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct{ name, want string }{
+		{"ABC-123.strm", "原版"},
+		{"ABC-123.STRM", "原版"},
+		{"ABC-123-UC.strm", "remote"},
+		{"ABC-123V.strm", "remote"},
+		{"ABC-123-V.strm", "remote"},
+		{"ABC-123 - 4K.strm", "remote"},
+	} {
+		source := filepath.Join(root, tc.name)
+		writeFile(t, source, "https://media.test/remote.mp4\n")
+		if got := mediaSourceName(store.Movie{SourcePath: source}, source); got != tc.want {
+			t.Errorf("mediaSourceName(%q)=%q, want %q", tc.name, got, tc.want)
+		}
+	}
 	for _, m := range []store.Movie{
 		{Title: "影片-CD1"},
 		{Number: "影片-CD1"},

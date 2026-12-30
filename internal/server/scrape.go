@@ -77,7 +77,7 @@ func (a *App) claimNFOFor(kind string, scheduledID int64) bool {
 		}
 		a.nfoTurn = nil
 	}
-	if a.nfoOwner != "" && (a.nfoOwner != kind || kind == "scrape" || kind == "edit" || kind == "artwork" || kind == "sprites" || kind == "subtitle_marks") {
+	if a.nfoOwner != "" && (a.nfoOwner != kind || kind == "scrape" || kind == "scrape_avatars" || kind == "edit" || kind == "artwork" || kind == "sprites" || kind == "subtitle_marks") {
 		return false
 	}
 	a.nfoOwner = kind
@@ -105,15 +105,8 @@ func (a *App) releaseNFO(kind string) {
 
 // nfoBusyOwner 返回当前占用者的中文描述，供冲突提示。
 func (a *App) nfoBusyOwner() string {
-	return a.nfoBusyOwnerFor(0)
-}
-
-func (a *App) nfoBusyOwnerFor(scheduledID int64) string {
 	a.nfoGate.Lock()
 	defer a.nfoGate.Unlock()
-	if a.nfoTurn != nil && scheduledID != 0 && a.nfoTurn.id == scheduledID {
-		return ""
-	}
 	return a.nfoOwnerLabelLocked()
 }
 
@@ -146,14 +139,8 @@ func (a *App) nfoOwnerLabelLocked() string {
 
 // —— 状态读写 ——
 
-// beginScrape 申请启动一类刮削任务：并发门 + 状态置位。
-// 关停窗口内返回 errServerShuttingDown：rootCtx 门在已持有的 scrapeTaskMu 内判断，
-// 保证「不会被 workerWG.Wait 覆盖的登记」发生在 Wait 之前。
-func (a *App) beginScrape(kind string, total int) error {
-	return a.beginScrapeFor(kind, total, 0, 0)
-}
-
-func (a *App) beginScrapeFor(kind string, total int, scanTaskID, scheduledID int64) error {
+// publishScrape 在取得 NFO 通道、确认有候选后发布运行态。扫描发现直接移交已有通道。
+func (a *App) publishScrape(kind string, total int, scanTaskID int64) error {
 	a.scrapeTaskMu.Lock()
 	defer a.scrapeTaskMu.Unlock()
 	if a.rootCtx.Err() != nil {
@@ -168,8 +155,6 @@ func (a *App) beginScrapeFor(kind string, total int, scanTaskID, scheduledID int
 		a.nfoGate.Lock()
 		a.nfoOwner = "scrape"
 		a.nfoGate.Unlock()
-	} else if !a.claimNFOFor(kind, scheduledID) {
-		return errScrapeBusy
 	}
 	ctx, cancel := context.WithCancel(a.rootCtx)
 	a.scrapeCtx, a.scrapeCancel = ctx, cancel
@@ -297,31 +282,70 @@ func parseScrapeLibraryID(c *gin.Context, libraryID int64) (int64, bool) {
 	return libraryID, true
 }
 
-// adminScrapeRun 启动批量刮削（异步，进度走 /scrape/progress）。
+// prepareScrape 手动与定时任务都先独占写入通道，再确定本轮范围。
+// 空集和失败不发布运行态；非空时由执行器的 endScrape 归还通道。
+func (a *App) prepareScrape(kind string, scheduledID int64, cfg scraper.Config, req scrapeRunRequest) (int, func() error, error) {
+	if !a.claimNFOFor(kind, scheduledID) {
+		return 0, nil, errScrapeBusy
+	}
+	var total int
+	var run func() error
+	var err error
+	if kind == "scrape_avatars" {
+		var names []string
+		names, err = a.db.ActorsMissingAvatar(req.LibraryID, req.Limit)
+		total = len(names)
+		run = func() error { return a.executeScrapeAvatars(cfg, req.LibraryID, req.Limit, names) }
+	} else {
+		if req.Overwrite != nil {
+			cfg.Overwrite = *req.Overwrite
+		}
+		opts := scraper.RunOptions{
+			LibraryID: req.LibraryID, OnlyMissing: req.OnlyMissing == nil || *req.OnlyMissing,
+			Limit: req.Limit, Overwrite: cfg.Overwrite,
+		}
+		total, err = a.db.CountMoviesForScrape(opts.LibraryID, opts.OnlyMissing)
+		if opts.Limit > 0 {
+			total = min(total, opts.Limit)
+		}
+		run = func() error { return a.executeScrapeTask(cfg, opts, total, a.startTask("scrape")) }
+	}
+	if err == nil && total > 0 {
+		err = a.publishScrape(kind, total, 0)
+	}
+	if err != nil || total == 0 {
+		a.releaseNFO(kind)
+		return 0, nil, err
+	}
+	return total, run, nil
+}
+
 func (a *App) adminScrapeRun(c *gin.Context) {
 	var req scrapeRunRequest
-	if c.Request.ContentLength > 0 {
-		if err := c.ShouldBindJSON(&req); err != nil {
-			apiError(c, http.StatusBadRequest, "invalid json")
-			return
-		}
+	if c.Request.ContentLength > 0 && c.ShouldBindJSON(&req) != nil {
+		apiError(c, http.StatusBadRequest, "invalid json")
+		return
 	}
-	onlyMissing := true
-	if req.OnlyMissing != nil {
-		onlyMissing = *req.OnlyMissing
+	a.startScrapeHTTP(c, "scrape", req)
+}
+
+func (a *App) adminScrapeAvatars(c *gin.Context) {
+	var req struct {
+		LibraryID int64 `json:"library_id"`
+		Limit     int   `json:"limit"`
 	}
+	if c.Request.ContentLength > 0 && c.ShouldBindJSON(&req) != nil {
+		apiError(c, http.StatusBadRequest, "invalid json")
+		return
+	}
+	a.startScrapeHTTP(c, "scrape_avatars", scrapeRunRequest{LibraryID: req.LibraryID, Limit: req.Limit})
+}
+
+func (a *App) startScrapeHTTP(c *gin.Context, kind string, req scrapeRunRequest) {
 	var ok bool
-	if req.LibraryID, ok = parseScrapeLibraryID(c, req.LibraryID); !ok {
+	if req.LibraryID, ok = parseScrapeLibraryID(c, req.LibraryID); !ok || !a.admitAdminOperation(c) {
 		return
 	}
-	if !a.admitAdminOperation(c) {
-		return
-	}
-	if !a.admitAdminOperation(c) {
-		return
-	}
-	// 关停门：登记门已关闭意味着正在 drain（srv.Shutdown 与 WaitBackground 并发跑），
-	// 此时再进真实逻辑会读库、占 NFO 通道并让 worker 与关库并发。
 	release, ok := a.beginWorkerHTTP(c)
 	if !ok {
 		return
@@ -329,7 +353,7 @@ func (a *App) adminScrapeRun(c *gin.Context) {
 	started := false
 	defer func() {
 		if !started {
-			release() // 提前返回（校验失败/空集）时归还登记，避免 workerWG 计数泄漏
+			release()
 		}
 	}()
 	cfg := a.scrapeConfig()
@@ -337,51 +361,43 @@ func (a *App) adminScrapeRun(c *gin.Context) {
 		apiError(c, http.StatusBadRequest, "尚未配置 MetaTube 地址或 token")
 		return
 	}
-	if req.Overwrite != nil {
-		cfg.Overwrite = *req.Overwrite
-	}
-	if owner := a.nfoBusyOwner(); owner != "" {
-		apiError(c, http.StatusConflict, owner+"正在进行中，请稍后再试")
-		return
-	}
-	total, err := a.db.CountMoviesForScrape(req.LibraryID, onlyMissing)
+	total, run, err := a.prepareScrape(kind, 0, cfg, req)
 	if err != nil {
-		apiError(c, http.StatusInternalServerError, err.Error())
+		switch {
+		case errors.Is(err, errScrapeBusy):
+			apiError(c, http.StatusConflict, a.nfoBusyOwner()+"正在进行中，请稍后再试")
+		case errors.Is(err, errServerShuttingDown):
+			apiError(c, http.StatusServiceUnavailable, err.Error())
+		default:
+			apiError(c, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	if total == 0 {
-		c.JSON(http.StatusOK, gin.H{"total": 0, "message": "没有符合条件的影片"})
-		return
-	}
-	if err := a.beginScrape("scrape", total); err != nil {
-		workerGateAPIError(c, err, http.StatusConflict)
+		message := "没有符合条件的影片"
+		if kind == "scrape_avatars" {
+			message = "没有缺头像的演员（头像任务只补缺失，是幂等的）"
+		}
+		c.JSON(http.StatusOK, gin.H{"total": 0, "message": message})
 		return
 	}
 	started = true
 	go func() {
 		defer release()
-		_ = a.executeScrape(cfg, scraper.RunOptions{
-			LibraryID: req.LibraryID, OnlyMissing: onlyMissing, Limit: req.Limit, Overwrite: cfg.Overwrite,
-		})
+		_ = run()
 	}()
-	slog.Info("刮削任务已启动", "total", total, "library_id", req.LibraryID, "only_missing", onlyMissing, "overwrite", cfg.Overwrite)
+	slog.Info("刮削任务已启动", "kind", kind, "total", total, "library_id", req.LibraryID, "limit", req.Limit)
 	c.JSON(http.StatusAccepted, gin.H{"total": total})
-}
-
-// executeScrape 同步跑完一批刮削并完成全部收尾（调用方负责起 goroutine）。
-// 同步形态是为了让计划任务能据此判定重叠与成败。
-func (a *App) executeScrape(cfg scraper.Config, opts scraper.RunOptions) error {
-	return a.executeScrapeTask(cfg, opts, a.startTask("scrape"))
 }
 
 // bindScrapeTask associates the shared executor snapshot with this run's record.
 func (a *App) bindScrapeTask(taskID int64) {
 	a.scrapeTaskMu.Lock()
+	defer a.scrapeTaskMu.Unlock()
 	a.scrapeStatus.taskID = taskID
-	a.scrapeTaskMu.Unlock()
 }
 
-func (a *App) executeScrapeTask(cfg scraper.Config, opts scraper.RunOptions, taskID int64) (err error) {
+func (a *App) executeScrapeTask(cfg scraper.Config, opts scraper.RunOptions, total int, taskID int64) (err error) {
 	defer func() { a.endScrape(err) }()
 	a.bindScrapeTask(taskID)
 	started := time.Now()
@@ -416,7 +432,7 @@ func (a *App) executeScrapeTask(cfg scraper.Config, opts scraper.RunOptions, tas
 			a.addScrapeFailure(displayItem(item))
 		}
 	}
-	progress, err := scraper.New(cfg, a.db).Run(a.scrapeContext(), opts)
+	progress, err := scraper.New(cfg, a.db).Run(a.scrapeContext(), total, opts)
 	if refreshFailed {
 		err = errors.Join(err, errScrapeIndexRefresh)
 	}
@@ -454,75 +470,14 @@ func (a *App) scrapeFailureSamples() []string {
 	return append([]string(nil), a.scrapeStatus.Failures...)
 }
 
-// adminScrapeAvatars 启动演员头像任务（异步）。
-func (a *App) adminScrapeAvatars(c *gin.Context) {
-	var req struct {
-		LibraryID int64 `json:"library_id"`
-		Limit     int   `json:"limit"`
-	}
-	if c.Request.ContentLength > 0 {
-		if err := c.ShouldBindJSON(&req); err != nil {
-			apiError(c, http.StatusBadRequest, "invalid json")
-			return
-		}
-	}
-	var ok bool
-	if req.LibraryID, ok = parseScrapeLibraryID(c, req.LibraryID); !ok {
-		return
-	}
-	if !a.admitAdminOperation(c) {
-		return
-	}
-	// 关停门：同 adminScrapeRun。
-	release, ok := a.beginWorkerHTTP(c)
-	if !ok {
-		return
-	}
-	started := false
-	defer func() {
-		if !started {
-			release()
-		}
-	}()
-	cfg := a.scrapeConfig()
-	if !cfg.Configured() {
-		apiError(c, http.StatusBadRequest, "尚未配置 MetaTube 地址或 token")
-		return
-	}
-	if owner := a.nfoBusyOwner(); owner != "" {
-		apiError(c, http.StatusConflict, owner+"正在进行中，请稍后再试")
-		return
-	}
-	names, err := a.db.ActorsMissingAvatar(req.LibraryID, req.Limit)
-	if err != nil {
-		apiError(c, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if len(names) == 0 {
-		c.JSON(http.StatusOK, gin.H{"total": 0, "message": "没有缺头像的演员（头像任务只补缺失，是幂等的）"})
-		return
-	}
-	if err := a.beginScrape("scrape_avatars", len(names)); err != nil {
-		workerGateAPIError(c, err, http.StatusConflict)
-		return
-	}
-	started = true
-	go func() {
-		defer release()
-		_ = a.executeScrapeAvatars(cfg, req.LibraryID, req.Limit)
-	}()
-	slog.Info("演员头像任务已启动", "actors", len(names), "library_id", req.LibraryID)
-	c.JSON(http.StatusAccepted, gin.H{"total": len(names)})
-}
-
 // executeScrapeAvatars 同步跑完头像任务并收尾（与影片刮削同样的同步形态）。
-func (a *App) executeScrapeAvatars(cfg scraper.Config, libraryID int64, limit int) (err error) {
+func (a *App) executeScrapeAvatars(cfg scraper.Config, libraryID int64, limit int, names []string) (err error) {
 	defer func() { a.endScrape(err) }()
 	started := time.Now()
 	scope := fmt.Sprintf("library_id=%d limit=%d", libraryID, limit)
 	taskID := a.startTask("scrape_avatars")
 	a.bindScrapeTask(taskID)
-	progress, err := scraper.New(cfg, a.db).RunAvatars(a.scrapeContext(), libraryID, limit,
+	progress, err := scraper.New(cfg, a.db).RunAvatars(a.scrapeContext(), names,
 		a.updateScrapeProgress, func(result scraper.AvatarResult) {
 			if result.Status != scraper.StatusSuccess {
 				a.addScrapeFailure("演员 " + result.Actor + "：" + result.Reason)
@@ -535,17 +490,15 @@ func (a *App) executeScrapeAvatars(cfg scraper.Config, libraryID int64, limit in
 	if first := scheduledFirstSample(a.scrapeFailureSamples()); first != "" {
 		fields = append(fields, "first_failure", first)
 	}
+	a.finishTask(taskID, err)
+	a.cache.Clear()
 	if err != nil {
-		a.finishTask(taskID, err)
-		a.cache.Clear()
 		// 提前结束也要带计数与首因：只写 error 的日志看不出已经处理了多少、
 		// 失败的是哪一条，等于把「为什么失败」又丢回给了任务行。
 		fields = append(fields, "error", err)
 		slog.Warn("演员头像任务提前结束", fields...)
 		return err
 	}
-	a.finishTask(taskID, err)
-	a.cache.Clear()
 	slog.Info("演员头像任务结束", fields...)
 	return err
 }
@@ -1045,7 +998,7 @@ func (a *App) adminScrapeTest(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{"ok": false, "error": "未配置翻译 api_url / api_key"})
 			return
 		}
-		text, err := a.scraperFor(cfg).Translator().Ping(ctx)
+		text, err := scraper.New(cfg, a.db).Translator().Ping(ctx)
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error(), "elapsed_ms": elapsedMS(start)})
 			return
@@ -1066,8 +1019,3 @@ func (a *App) adminScrapeTest(c *gin.Context) {
 }
 
 func elapsedMS(start time.Time) int64 { return time.Since(start).Milliseconds() }
-
-// scraperFor 按配置构造刮削器（每次读最新配置，保存即时生效）。
-func (a *App) scraperFor(cfg scraper.Config) *scraper.Scraper {
-	return scraper.New(cfg, a.db)
-}

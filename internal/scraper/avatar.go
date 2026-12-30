@@ -50,23 +50,8 @@ type AvatarResult struct {
 // It deliberately excludes underlying file paths, SQL and upstream responses.
 var ErrAvatarWriteIncomplete = errors.New("头像文件已保存，但部分 NFO/索引更新未确认；请检查并修复 NFO 后重新扫库")
 
-// RunAvatars 批量补全头像：只处理「头像为空」的演员，已存在的不重复下载（幂等）。
-func (s *Scraper) RunAvatars(ctx context.Context, libraryID int64, limit int,
-	onProgress func(Progress), onItem func(AvatarResult)) (Progress, error) {
-	if !s.cfg.Configured() {
-		return Progress{}, errors.New("未配置 MetaTube 地址或 token")
-	}
-	if s.store == nil {
-		return Progress{}, errors.New("缺少存储，无法读取演员列表")
-	}
-	names, err := s.store.ActorsMissingAvatar(libraryID, limit)
-	if err != nil {
-		return Progress{}, err
-	}
-	return s.runAvatars(ctx, names, onProgress, onItem)
-}
-
-func (s *Scraper) runAvatars(ctx context.Context, names []string,
+// RunAvatars 处理本次取得写入权后查到的缺头像演员，不再重复查询名单。
+func (s *Scraper) RunAvatars(ctx context.Context, names []string,
 	onProgress func(Progress), onItem func(AvatarResult)) (Progress, error) {
 	progress := Progress{Total: len(names)}
 	if len(names) == 0 {

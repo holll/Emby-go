@@ -584,7 +584,7 @@ func TestPreviewHasNoSideEffects(t *testing.T) {
 func TestProgressGuard(t *testing.T) {
 	// 未配置时 Run 必须直接报错，不能静默跑成空任务。
 	scraper := New(Config{}, nil)
-	if _, err := scraper.Run(context.Background(), RunOptions{}); err == nil {
+	if _, err := scraper.Run(context.Background(), 0, RunOptions{}); err == nil {
 		t.Error("未配置 MetaTube 时应报错")
 	}
 	if DefaultConfig().Workers() != 2 {

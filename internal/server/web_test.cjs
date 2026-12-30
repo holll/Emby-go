@@ -1886,7 +1886,7 @@ test('防火墙是独立侧边栏页面并合并登录/播放记录（批次 111
   assert.match(html, /data-page="firewall"/);
   assert.match(html, /<span>防火墙<\/span>/);
   assert.doesNotMatch(html, /data-page="security"/);
-  assert.match(source, /firewall: \{ title: '防火墙', crumb: 'Archive \/ Firewall' \}/);
+  assert.match(html, /data-page="firewall">\s*<svg[^]*?<span>防火墙<\/span>/);
   assert.match(source, /firewall: pageFirewall,/);
   assert.match(source, /async function pageFirewall\(\)/);
   assert.match(source, /if \(name === 'activity'\) name = 'firewall'/);
@@ -2976,7 +2976,7 @@ test('计划执行观察到等待后转入持续轮询，30 秒解锁不能放�
     assert.match(env.state.innerHTML, /等待执行/);
     assert.match(env.last.textContent, /队列第 1 位.*自动执行\n当前占用：扫库（123 \/ 456）/);
     assert.equal(watches, 1); assert.equal(env.box.scheduledWatchStop, null);
-    assert.match(env.status.textContent, /自动更新/);
+    assert.match(env.status.textContent, /请求已接受，不等于执行成功。列表将自动更新/);
     if (running) vm.runInContext('applyScheduledState({id:42,running:true})', env.box);
     await env.tick(30001); await env.click();
     assert.equal(env.el.disabled, true); assert.equal(env.calls.length, 1);

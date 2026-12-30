@@ -18,8 +18,7 @@ import (
 
 // D10（已批）：长扫描改为进程内任务表 + 202/task_id + 1 小时幂等键。
 // N-02：摘要同步落库（202 前确认写入），重启后状态标为 interrupted；执行器
-// 状态仍在内存，重启不恢复、不补跑；旧同步 POST /api/admin/scan 保留到验收
-// 集通过；任务表容量 200，满时只淘汰已完成任务，全在跑则拒绝。
+// 状态仍在内存，重启不恢复、不补跑。任务表满时只淘汰已完成任务，全在跑则拒绝。
 const (
 	scanTaskCapacity  = 200
 	scanIdemTTL       = time.Hour
@@ -44,7 +43,6 @@ type asyncScanTask struct {
 	FinishedAt       string          `json:"finished_at,omitempty"`
 	Result           *scanner.Result `json:"result,omitempty"`
 	Error            string          `json:"error,omitempty"`
-	IdemKey          string          `json:"-"`
 	IdemDigest       string          `json:"-"`
 	RootMarkerPath   string          `json:"root_marker_path,omitempty"`
 	RootMarkerSHA256 string          `json:"root_marker_sha256,omitempty"`
@@ -63,9 +61,9 @@ func (t asyncScanTask) finished() bool {
 	return false
 }
 
-// registerScanTask 登记一个已由 startTask 分配 ID 的任务。幂等键命中时直接
+// registerScanTask 仅在通过幂等、互斥与容量检查后分配 ID。幂等键命中时直接
 // 返回已有任务（created=false）。容量裁剪与幂等过期在同一把锁内完成。
-func (a *App) registerScanTask(id int64, kind string, libraryID int64, mode scanner.ScanMode, allowEmpty bool, digest, idemKey string, now time.Time, markers ...scanRootMarker) (asyncScanTask, bool, error) {
+func (a *App) registerScanTask(libraryID int64, mode scanner.ScanMode, allowEmpty bool, digest, idemKey string, now time.Time, markers ...scanRootMarker) (asyncScanTask, bool, error) {
 	a.scanTaskMu.Lock()
 	defer a.scanTaskMu.Unlock()
 	// 关停门：rootCtx 门在已持有的 scanTaskMu 内判断（与 artwork.go 同一写法），
@@ -113,22 +111,23 @@ func (a *App) registerScanTask(id int64, kind string, libraryID int64, mode scan
 		}
 	}
 	createdAt := now.UTC().Format(time.RFC3339)
+	id := a.startLiveTask("scan", createdAt)
 	// 202 前的可靠登记：写库失败即拒绝受理，避免「页面显示已提交、重启后查不到」。
 	if err := a.db.UpsertTaskRecord(store.TaskRecord{
-		ID: id, Type: kind, Status: "queued", LibraryID: libraryID, Mode: string(mode),
+		ID: id, Type: "scan", Status: "queued", LibraryID: libraryID, Mode: string(mode),
 		AllowEmpty: allowEmpty, CreatedAt: createdAt,
 	}); err != nil {
+		a.finishTaskRecord(id, "skipped", createdAt, err.Error(), "")
 		return asyncScanTask{}, false, err
 	}
 	task := &asyncScanTask{
 		ID:         id,
-		Type:       kind,
+		Type:       "scan",
 		Status:     "queued",
 		LibraryID:  libraryID,
 		Mode:       string(mode),
 		AllowEmpty: allowEmpty,
 		CreatedAt:  createdAt,
-		IdemKey:    idemKey,
 		IdemDigest: digest,
 	}
 	if len(markers) > 0 {
@@ -204,24 +203,18 @@ func (a *App) finishScanTask(id int64, status string, result *scanner.Result, er
 			slog.Warn("任务摘要结果序列化失败", "task_id", id, "error", marshalErr)
 		}
 	}
-	errMsg := ""
+	message := ""
+	if err != nil {
+		message = err.Error()
+	}
 	a.scanTaskMu.Lock()
 	defer a.scanTaskMu.Unlock()
-	if task, ok := a.scanTasks[id]; ok {
-		task.Status = status
-		task.FinishedAt = now
-		task.Result = result
-		if err != nil {
-			task.Error = err.Error()
-		}
-		errMsg = task.Error
-	}
-	if e := a.db.FinishTaskRecord(id, status, now, errMsg, raw); e != nil {
-		slog.Warn("任务摘要终态更新失败", "task_id", id, "error", e)
-	}
+	task := a.scanTasks[id] // 只有已完成的任务才允许被淘汰。
+	task.Status, task.FinishedAt, task.Result, task.Error = status, now, result, message
+	a.finishTaskRecord(id, status, now, message, raw)
 }
 
-// adminSubmitScan 是异步扫描入口（新路径 /api/admin/tasks/scan）。
+// adminSubmitScan 处理 POST /api/admin/tasks/scan。
 // 成功 202 + task_id；扫描已在进行中 409；任务表满 429；幂等键 1 小时内重放。
 func (a *App) adminSubmitScan(c *gin.Context) {
 	now := time.Now()
@@ -268,10 +261,8 @@ func (a *App) adminSubmitScan(c *gin.Context) {
 			release()
 		}
 	}()
-	taskID := a.startTask("scan")
-	task, created, err := a.registerScanTask(taskID, "scan", libraryID, mode, allowEmpty, digest, key, now, marker)
+	task, created, err := a.registerScanTask(libraryID, mode, allowEmpty, digest, key, now, marker)
 	if err != nil {
-		a.finishTaskBusy(taskID, err.Error())
 		switch {
 		case errors.Is(err, errServerShuttingDown):
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error(), "code": "SERVER_SHUTTING_DOWN"})
@@ -285,7 +276,6 @@ func (a *App) adminSubmitScan(c *gin.Context) {
 		return
 	}
 	if !created {
-		a.finishTaskBusy(taskID, "幂等重放")
 		c.JSON(http.StatusAccepted, gin.H{"task_id": task.ID, "status": task.Status, "library_id": task.LibraryID, "mode": task.Mode, "replayed": true})
 		return
 	}
@@ -302,19 +292,16 @@ func (a *App) runAsyncScan(id, libraryID int64, mode scanner.ScanMode, allowEmpt
 	result, err := a.scanLibrariesWithDiscovery(libraryID, id, mode, allowEmpty, true, 0, markers...)
 	switch {
 	case err == nil:
-		a.finishTask(id, nil)
 		a.finishScanTask(id, "succeeded", &result, nil)
 	case errors.Is(err, errScanBusy):
-		a.finishTaskBusy(id, err.Error())
 		a.finishScanTask(id, "skipped", nil, err)
 	default:
-		a.finishTask(id, err)
 		// Partial results from committed groups must survive a failure.
 		a.finishScanTask(id, "failed", &result, err)
 	}
 }
 
-// adminScanTaskStatus 返回异步任务状态；未知/被淘汰的 task_id 一律 404。
+// adminScanTaskStatus 先查内存，重启或淘汰后回落到持久摘要。
 func (a *App) adminScanTaskStatus(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {

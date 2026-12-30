@@ -90,9 +90,7 @@ func TestCollectionCoverAutoRunsAfterScan(t *testing.T) {
 				t.Fatalf("set auto: %d %s", status, raw)
 			}
 			addCollectionMember(t, app, "d")
-			if status, raw := doJSON(t, ts, "POST", "/api/admin/scan", token, ""); status != http.StatusOK {
-				t.Fatalf("scan: %d %s", status, raw)
-			}
+			requireScan(t, ts, token)
 			waitCollectionCoverTask(t, app)
 
 			_, applied, err := app.db.AppliedCover("系列A")

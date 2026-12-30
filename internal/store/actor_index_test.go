@@ -81,7 +81,7 @@ func TestIndexedActorAvatarMultiLibraryAndCompatibility(t *testing.T) {
 	if _, err := f.s.IndexMovie(Movie{LibraryID: 0, SourcePath: "/zero/movie.strm", Status: "success"}, 1, time.Unix(3, 0), []ActorRef{{Name: indexedAvatarActor}}); err != nil {
 		t.Fatal(err)
 	}
-	unrelated, err := f.s.AddLibrary("Unrelated", "/unrelated")
+	unrelated, err := f.s.AddLibrary("Unrelated", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,7 +56,7 @@ func TestAvatarPartialWriteReachesTaskAndProgress(t *testing.T) {
 		t.Fatalf("begin failed: %v", err)
 	}
 	dir := filepath.Join(root, "avatars")
-	err = a.executeScrapeAvatars(scraper.Config{BaseURL: backend.URL, Token: "fixture", Concurrency: 1, AvatarsDir: dir}, lib.ID, 0)
+	err = a.executeScrapeAvatars(scraper.Config{BaseURL: backend.URL, Token: "fixture", Concurrency: 1, AvatarsDir: dir}, lib.ID, 0, []string{name})
 	if !errors.Is(err, scraper.ErrAvatarWriteIncomplete) {
 		t.Fatalf("task returned success: %v", err)
 	}

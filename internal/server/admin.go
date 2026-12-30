@@ -197,7 +197,7 @@ func (a *App) adminAddLibrary(c *gin.Context) {
 	if len(paths) == 0 && req.Path != "" {
 		paths = []string{req.Path}
 	}
-	v, e := a.db.AddLibraryWithPaths(req.Name, paths)
+	v, e := a.db.AddLibrary(req.Name, paths...)
 	if e != nil {
 		status := 400
 		if errors.Is(e, store.ErrLibraryRootConflict) {
@@ -245,18 +245,23 @@ func (a *App) adminUpdateLibrary(c *gin.Context) {
 	c.JSON(200, v)
 }
 
-func (a *App) startTask(kind string) int64 {
+// startLiveTask 分配全局 ID、更新任务中心。异步扫描自行登记 queued 摘要。
+func (a *App) startLiveTask(kind, now string) int64 {
 	a.taskMu.Lock()
 	defer a.taskMu.Unlock()
 	a.nextTaskID++
 	id := a.nextTaskID
-	now := time.Now().UTC().Format(time.RFC3339)
 	a.tasks = append([]task{{ID: id, Type: kind, Status: "running", StartedAt: now}}, a.tasks...)
 	if len(a.tasks) > 100 {
 		a.tasks = a.tasks[:100]
 	}
 	slog.Info("任务开始", "task_id", id, "type", kind)
-	// N-02：摘要落库是尽力而为；扫描入口会在 202 前单独确认写入。
+	return id
+}
+
+func (a *App) startTask(kind string) int64 {
+	now := time.Now().UTC().Format(time.RFC3339)
+	id := a.startLiveTask(kind, now)
 	if err := a.db.UpsertTaskRecord(store.TaskRecord{ID: id, Type: kind, Status: "running", CreatedAt: now, StartedAt: now}); err != nil {
 		slog.Warn("任务摘要写入失败", "task_id", id, "error", err)
 	}
@@ -268,45 +273,37 @@ func (a *App) finishTask(id int64, err error) {
 }
 
 func (a *App) finishTaskWithResult(id int64, err error, result string) {
-	a.taskMu.Lock()
-	defer a.taskMu.Unlock()
-	for i := range a.tasks {
-		if a.tasks[i].ID != id {
-			continue
-		}
-		now := time.Now().UTC().Format(time.RFC3339)
-		a.tasks[i].EndedAt = now
-		if err != nil {
-			a.tasks[i].Status, a.tasks[i].Error = "failed", err.Error()
-			slog.Error("任务失败", "task_id", id, "type", a.tasks[i].Type, "error", err)
-			if e := a.db.FinishTaskRecord(id, "failed", now, err.Error(), result); e != nil {
-				slog.Warn("任务摘要素更新失败", "task_id", id, "error", e)
-			}
-			return
-		}
-		a.tasks[i].Status = "success"
-		slog.Info("任务成功", "task_id", id, "type", a.tasks[i].Type)
-		if e := a.db.FinishTaskRecord(id, "success", now, "", result); e != nil {
-			slog.Warn("任务摘要素更新失败", "task_id", id, "error", e)
-		}
-		return
+	status, message := "success", ""
+	if err != nil {
+		status, message = "failed", err.Error()
 	}
+	a.finishTaskRecord(id, status, time.Now().UTC().Format(time.RFC3339), message, result)
 }
 
-// finishTaskBusy 把任务记为「跳过」：上一轮尚未结束，本次不执行也不算失败。
-func (a *App) finishTaskBusy(id int64, reason string) {
+// 终态与结果只写一次。实时列表仅保留最近 100 条，淘汰不影响持久摘要。
+func (a *App) finishTaskRecord(id int64, status, now, message, result string) {
+	if err := a.db.FinishTaskRecord(id, status, now, message, result); err != nil {
+		slog.Warn("任务摘要终态更新失败", "task_id", id, "error", err)
+	}
+	// 异步扫描详情用 succeeded；任务中心和总览的实时状态仍用 success。
+	if status == "succeeded" {
+		status = "success"
+	}
 	a.taskMu.Lock()
 	defer a.taskMu.Unlock()
 	for i := range a.tasks {
-		if a.tasks[i].ID != id {
+		t := &a.tasks[i]
+		if t.ID != id {
 			continue
 		}
-		now := time.Now().UTC().Format(time.RFC3339)
-		a.tasks[i].EndedAt = now
-		a.tasks[i].Status, a.tasks[i].Error = "skipped", reason
-		slog.Info("任务跳过", "task_id", id, "type", a.tasks[i].Type, "reason", reason)
-		if e := a.db.FinishTaskRecord(id, "skipped", now, reason, ""); e != nil {
-			slog.Warn("任务摘要素更新失败", "task_id", id, "error", e)
+		t.Status, t.EndedAt, t.Error = status, now, message
+		switch status {
+		case "failed":
+			slog.Error("任务失败", "task_id", id, "type", t.Type, "error", message)
+		case "skipped":
+			slog.Info("任务跳过", "task_id", id, "type", t.Type, "reason", message)
+		case "success":
+			slog.Info("任务成功", "task_id", id, "type", t.Type)
 		}
 		return
 	}
@@ -315,12 +312,7 @@ func (a *App) finishTaskBusy(id int64, reason string) {
 // errScanBusy 同一时刻只允许一个扫描任务，避免并发写库与进度互相覆盖。
 var errScanBusy = errors.New("扫描正在进行中")
 
-// beginScan / updateScanProgress / endScan 维护管理端可轮询的扫描进度。
-// beginScan 返回 false 表示已有扫描在跑，或有探测/刮削占用着同一批 NFO。
-func (a *App) beginScan(libraries int, taskID int64, mode scanner.ScanMode) bool {
-	return a.beginScanFor(libraries, taskID, mode, 0)
-}
-
+// beginScanFor 返回 false 表示已有扫描在跑，或 NFO 通道被占用。
 func (a *App) beginScanFor(libraries int, taskID int64, mode scanner.ScanMode, scheduledID int64) bool {
 	a.scanMu.Lock()
 	defer a.scanMu.Unlock()
@@ -607,42 +599,6 @@ func (a *App) scanning() bool {
 	a.scanMu.RLock()
 	defer a.scanMu.RUnlock()
 	return a.scanStatus.Running
-}
-
-func (a *App) adminScan(c *gin.Context) {
-	// v2 弃用登记：同步扫描由 /api/admin/tasks/scan 替代，旧入口保留到 Sunset。
-	markDeprecated(c, legacySyncScan)
-	libraryID, mode, allowEmpty, ok := parseScanQuery(c)
-	if !ok {
-		return
-	}
-	marker, ok := scanMarkerQuery(c)
-	if !ok {
-		return
-	}
-	if a.scanning() {
-		apiError(c, http.StatusConflict, errScanBusy.Error())
-		return
-	}
-	if !a.admitAdminOperation(c) {
-		return
-	}
-	taskID := a.startTask("scan")
-	result, err := a.scanLibrariesWithDiscovery(libraryID, taskID, mode, allowEmpty, true, 0, marker)
-	a.finishTask(taskID, err)
-	if err != nil {
-		if errors.Is(err, errScanBusy) {
-			apiError(c, http.StatusConflict, err.Error())
-			return
-		}
-		if store.NotFound(err) {
-			apiError(c, 404, "library not found")
-			return
-		}
-		apiError(c, 500, err.Error())
-		return
-	}
-	c.JSON(200, result)
 }
 
 // adminReindex 全库重建索引（与扫描同一路径，仅范围是全部媒体库）。
@@ -1116,10 +1072,7 @@ func (a *App) adminStatus(c *gin.Context) {
 
 // —— API 密钥管理：密钥可作 X-Emby-Token / api_key 直接调用 Emby 接口 ——
 
-// API 密钥是管理员凭据（D02，2026-10-17 已确认）：当前单用户版本中
-// 任何密钥都可调用全部管理与 Emby 接口；未来引入多用户后，非管理员用户
-// 不得创建或管理 API 密钥。列表当前仍返回密钥原文，属 BE-03/D03 的
-// 摘要与 key_id 迁移边界，迁移前不要据此宣称「列表最小披露」。
+// 管理员用交互会话管理 Emby 密钥；列表只提供稳定 ID、前缀等元数据。
 func (a *App) adminAPIKeys(c *gin.Context) {
 	keys, err := a.db.APIKeys()
 	if err != nil {

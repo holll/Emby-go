@@ -69,9 +69,7 @@ func TestActorAvatarChain(t *testing.T) {
 	if lib, err := app.db.AddLibrary("L", libDir); err != nil || lib.ID == 0 {
 		t.Fatalf("建库: %v", err)
 	}
-	if resp := post("/api/admin/scan", "", token); resp.StatusCode != http.StatusOK {
-		t.Fatalf("扫描: %d", resp.StatusCode)
-	}
+	requireScan(t, ts, token)
 
 	// 1) 扫库把 NFO 的 <thumb> 带进了 actors 索引。
 	stored, err := app.db.ActorAvatar("有头像")
@@ -133,9 +131,7 @@ func TestActorAvatarChain(t *testing.T) {
 	}
 
 	// 5) 重扫不应抹掉头像索引（扫库只读到姓名，头像是头像任务写的）。
-	if resp := post("/api/admin/scan", "", token); resp.StatusCode != http.StatusOK {
-		t.Fatalf("重扫: %d", resp.StatusCode)
-	}
+	requireScan(t, ts, token)
 	again, _ := app.db.ActorAvatar("有头像")
 	if again.AvatarTag != avatar.Tag(imgBytes) {
 		t.Errorf("重扫后 avatar_tag 被清空: %q", again.AvatarTag)

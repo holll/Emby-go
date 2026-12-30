@@ -17,7 +17,6 @@ import (
 
 	"emby-go/internal/scanner"
 	"emby-go/internal/scheduler"
-	"emby-go/internal/scraper"
 	"emby-go/internal/store"
 )
 
@@ -73,10 +72,8 @@ func (a *App) runScheduledTask(ctx context.Context, task scheduler.Task) error {
 		return a.runScheduledScan(task)
 	case "probe":
 		return a.runScheduledProbe(task)
-	case "scrape":
+	case "scrape", "scrape_avatars":
 		return a.runScheduledScrape(task)
-	case "scrape_avatars":
-		return a.runScheduledScrapeAvatars(task)
 	case "translate":
 		return a.runScheduledTranslation(task)
 	default:
@@ -93,7 +90,7 @@ func (a *App) runScheduledCover(task scheduler.Task) error {
 		}
 		targets = collectionTargets(names)
 	} else {
-		id, err := scheduledLibraryID(task.Params)
+		id, err := scheduledNumber(task.Params, "library_id", 64)
 		if err != nil {
 			return err
 		}
@@ -197,7 +194,7 @@ func (a *App) runScheduledScan(task scheduler.Task) error {
 	taskID := a.startTask(task.Type)
 	result, err := a.scanLibrariesWithDiscovery(libraryID, taskID, mode, false, task.Type == "scan", task.ID, marker)
 	if errors.Is(err, errScanBusy) {
-		a.finishTaskBusy(taskID, err.Error())
+		a.finishTaskRecord(taskID, "skipped", time.Now().UTC().Format(time.RFC3339), err.Error(), "")
 		slog.Info("计划任务扫描跳过", "task", task.Name, "type", task.Type, "scope", scope,
 			"reason", err.Error(), "elapsed", time.Since(start).Round(time.Millisecond).String())
 		return scheduledBusy(err.Error())
@@ -223,20 +220,12 @@ func (a *App) runScheduledScan(task scheduler.Task) error {
 // runScheduledProbe 执行媒体信息探测（同步阻塞直到结束）。
 func (a *App) runScheduledProbe(task scheduler.Task) error {
 	scope := scheduledScope(task.Params)
-	status, err := scheduledProbeStatus(task.Params)
+	p, err := parseScheduledBatch(task.Type, task.Params)
 	if err != nil {
 		slog.Warn("计划任务探测参数非法，本次未执行", "task", task.Name, "scope", scope, "error", err)
 		return err
 	}
-	req := probeRequest{
-		LibraryID: paramInt64(task.Params, "library_id"),
-		Status:    status,
-		Limit:     int(paramInt64(task.Params, "limit")),
-	}
-	if value, ok := task.Params["only_missing"]; ok {
-		onlyMissing := paramBool(value)
-		req.OnlyMissing = &onlyMissing
-	}
+	req := probeRequest{LibraryID: p.LibraryID, Status: p.Status, Limit: p.Limit, OnlyMissing: p.OnlyMissing}
 	plan, err := a.prepareProbe(req)
 	if errors.Is(err, errProbeBusy) {
 		slog.Info("计划任务探测跳过", "task", task.Name, "scope", scope,
@@ -251,7 +240,7 @@ func (a *App) runScheduledProbe(task scheduler.Task) error {
 	}
 	if len(plan.targets) == 0 {
 		slog.Info("计划任务探测跳过：没有可探测的影片", "task", task.Name, "scope", scope,
-			"status", statusOrAll(status), "movies", plan.movies)
+			"status", statusOrAll(p.Status), "movies", plan.movies)
 		return nil
 	}
 	if err := a.beginProbeFor(len(plan.targets), task.ID); err != nil {
@@ -264,7 +253,7 @@ func (a *App) runScheduledProbe(task scheduler.Task) error {
 	}
 	taskID := a.startTask("probe")
 	slog.Info("计划任务探测开始", "task", task.Name, "task_id", taskID, "scope", scope,
-		"status", statusOrAll(status), "only_missing", plan.onlyMissing,
+		"status", statusOrAll(p.Status), "only_missing", plan.onlyMissing,
 		"movies", plan.movies, "files", len(plan.targets))
 	return a.runProbe(taskID, plan.ffprobe, plan.targets, plan.onlyMissing)
 }
@@ -278,40 +267,66 @@ func statusOrAll(status string) string {
 	return status
 }
 
-// —— 参数取值：Params 来自 JSON 解码，数字一律是 float64 ——
-
-func paramInt64(params map[string]any, key string) int64 {
-	switch v := params[key].(type) {
-	case float64:
-		return int64(v)
-	case int64:
-		return v
-	case int:
-		return int64(v)
-	case string:
-		n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		return n
+// 库 ID 和数量上限允许十进制字符串。缺省或 0 表示不限制，非法值不能扩大范围。
+func scheduledNumber(raw map[string]any, key string, bits int) (int64, error) {
+	value, present := raw[key]
+	if !present {
+		return 0, nil
 	}
-	return 0
+	n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, bits)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%s must be a nonnegative integer", key)
+	}
+	return n, nil
 }
 
-func paramString(params map[string]any, key string) string {
-	if v, ok := params[key].(string); ok {
-		return v
-	}
-	return ""
+// 字段顺序沿用旧 map 的 JSON 键序，避免相同配置重新保存后仅因顺序改变 ETag。
+type scheduledBatch struct {
+	LibraryID           int64  `json:"library_id"`
+	Limit               int    `json:"limit,omitempty"`
+	OnlyMissing         *bool  `json:"only_missing,omitempty"`
+	Overwrite           *bool  `json:"overwrite,omitempty"`
+	ProbeStatusContract string `json:"probe_status_contract,omitempty"`
+	Status              string `json:"status,omitempty"`
 }
 
-func paramBool(v any) bool {
-	switch value := v.(type) {
-	case bool:
-		return value
-	case string:
-		return value != "false" && value != "0" && value != ""
-	case float64:
-		return value != 0
+// HTTP 保存和调度执行共用同一组参数；保留显式 false 与未指定的区别。
+func parseScheduledBatch(kind string, raw map[string]any) (scheduledBatch, error) {
+	var p scheduledBatch
+	id, err := scheduledNumber(raw, "library_id", 64)
+	if err != nil {
+		return p, err
 	}
-	return false
+	limit, err := scheduledNumber(raw, "limit", strconv.IntSize)
+	if err != nil {
+		return p, err
+	}
+	p.LibraryID, p.Limit = id, int(limit)
+	if kind == "scrape_avatars" {
+		return p, nil
+	}
+	if value, present := raw["only_missing"]; present {
+		flag, ok := value.(bool)
+		if !ok {
+			return p, errors.New("only_missing must be boolean")
+		}
+		p.OnlyMissing = &flag
+	}
+	if kind == "probe" {
+		p.Status, err = scheduledProbeStatus(raw)
+		if _, strict := raw["probe_status_contract"]; strict {
+			p.ProbeStatusContract = probeStatusContract
+		}
+		return p, err
+	}
+	if value, present := raw["overwrite"]; present {
+		flag, ok := value.(bool)
+		if !ok {
+			return p, errors.New("overwrite must be boolean")
+		}
+		p.Overwrite = &flag
+	}
+	return p, nil
 }
 
 // probeStatusContract opts only probe status into the strict, additive contract.
@@ -321,7 +336,8 @@ const probeStatusContract = "explicit-v1"
 func scheduledProbeStatus(raw map[string]any) (string, error) {
 	version, strict := raw["probe_status_contract"]
 	if !strict {
-		return paramString(raw, "status"), nil
+		status, _ := raw["status"].(string)
+		return status, nil
 	}
 	if version != probeStatusContract {
 		return "", fmt.Errorf("unsupported probe_status_contract")
@@ -367,32 +383,8 @@ func scheduledScanParams(raw map[string]any) (int64, scanner.ScanMode, error) {
 			return 0, "", fmt.Errorf("scan mode must be full or incremental")
 		}
 	}
-	libraryID, err := scheduledLibraryID(raw)
+	libraryID, err := scheduledNumber(raw, "library_id", 64)
 	return libraryID, mode, err
-}
-
-func scheduledLibraryID(raw map[string]any) (int64, error) {
-	libraryID := int64(0)
-	if value, present := raw["library_id"]; present {
-		var err error
-		if text, ok := value.(string); ok {
-			libraryID, err = strconv.ParseInt(strings.TrimSpace(text), 10, 64)
-		} else {
-			data, marshalErr := json.Marshal(value)
-			err = marshalErr
-			if err == nil {
-				if value == nil {
-					err = fmt.Errorf("null scope")
-				} else {
-					err = json.Unmarshal(data, &libraryID)
-				}
-			}
-		}
-		if err != nil || libraryID < 0 {
-			return 0, fmt.Errorf("scan library_id must be nonnegative")
-		}
-	}
-	return libraryID, nil
 }
 
 // normalizeParams 按任务类型把请求参数整理成规范 JSON：sprites 只保留认识的键，
@@ -408,7 +400,7 @@ func normalizeParams(kind string, raw map[string]any) (string, error) {
 			}
 		}
 		if kind == "cover_library" {
-			id, err := scheduledLibraryID(raw)
+			id, err := scheduledNumber(raw, "library_id", 64)
 			if err != nil {
 				return "", err
 			}
@@ -435,45 +427,18 @@ func normalizeParams(kind string, raw map[string]any) (string, error) {
 	case "reindex":
 		// Mode/scope never alter reindex execution, but opaque options round-trip.
 		maps.Copy(out, raw)
-	case "probe":
-		out["library_id"] = paramInt64(raw, "library_id")
-		status, err := scheduledProbeStatus(raw)
+	case "probe", "scrape", "scrape_avatars":
+		params, err := parseScheduledBatch(kind, raw)
 		if err != nil {
 			return "", err
 		}
-		if _, strict := raw["probe_status_contract"]; strict {
-			out["probe_status_contract"] = probeStatusContract
-		}
-		if status != "" {
-			out["status"] = status
-		}
-		if limit := paramInt64(raw, "limit"); limit > 0 {
-			out["limit"] = limit
-		}
-		if value, ok := raw["only_missing"]; ok {
-			out["only_missing"] = paramBool(value)
-		}
-	case "scrape":
-		out["library_id"] = paramInt64(raw, "library_id")
-		if limit := paramInt64(raw, "limit"); limit > 0 {
-			out["limit"] = limit
-		}
-		if value, ok := raw["only_missing"]; ok {
-			out["only_missing"] = paramBool(value)
-		}
-		if value, ok := raw["overwrite"]; ok {
-			out["overwrite"] = paramBool(value)
-		}
+		data, err := json.Marshal(params)
+		return string(data), err
 	case "translate":
 		var err error
 		out, err = normalizeTranslationParams(raw)
 		if err != nil {
 			return "", err
-		}
-	case "scrape_avatars":
-		out["library_id"] = paramInt64(raw, "library_id")
-		if limit := paramInt64(raw, "limit"); limit > 0 {
-			out["limit"] = limit
 		}
 	default:
 		return "", fmt.Errorf("不支持的任务类型 %q", kind)
@@ -524,11 +489,11 @@ func (a *App) adminScheduledTasks(c *gin.Context) {
 
 // scheduledRequest 新建/修改计划任务的入参。
 type scheduledRequest struct {
-	Name    string         `json:"name"`
-	Type    string         `json:"type"`
-	Cron    string         `json:"cron"`
-	Params  map[string]any `json:"params"`
-	Enabled *bool          `json:"enabled"`
+	Name    string           `json:"name"`
+	Type    string           `json:"type"`
+	Cron    string           `json:"cron"`
+	Params  scheduler.Params `json:"params"`
+	Enabled *bool            `json:"enabled"`
 }
 
 // validateScheduled 校验并规范化入参，返回落库用的记录（不含 ID）。
@@ -774,91 +739,38 @@ func (a *App) reloadScheduled() {
 // 与手动批量共用逐片索引刷新路径。
 func (a *App) runScheduledScrape(task scheduler.Task) error {
 	scope := scheduledScope(task.Params)
+	p, err := parseScheduledBatch(task.Type, task.Params)
+	if err != nil {
+		return err
+	}
+	label, empty := "计划任务刮削", "没有符合条件的影片"
+	if task.Type == "scrape_avatars" {
+		label, empty = "计划任务头像补全", "没有缺头像的演员"
+	}
 	cfg := a.scrapeConfig()
 	if !cfg.Configured() {
-		// 以前这里直接 return errors.New，日志里连「为什么没跑」都没有，只有任务行一句话。
-		slog.Warn("计划任务刮削未执行：未配置 MetaTube 地址或 token", "task", task.Name, "scope", scope)
+		slog.Warn(label+"未执行：未配置 MetaTube 地址或 token", "task", task.Name, "scope", scope)
 		return errors.New("未配置 MetaTube 地址或 token")
 	}
-	onlyMissing := true
-	if value, ok := task.Params["only_missing"]; ok {
-		onlyMissing = paramBool(value)
+	total, run, err := a.prepareScrape(task.Type, task.ID, cfg, scrapeRunRequest{
+		LibraryID: p.LibraryID, Limit: p.Limit, OnlyMissing: p.OnlyMissing, Overwrite: p.Overwrite,
+	})
+	if errors.Is(err, errServerShuttingDown) {
+		return context.Canceled
 	}
-	// 计划任务的覆盖策略默认取全局配置，允许在任务参数里覆盖。
-	overwrite := cfg.Overwrite
-	if value, ok := task.Params["overwrite"]; ok {
-		overwrite = paramBool(value)
+	if errors.Is(err, errScrapeBusy) {
+		reason := a.nfoBusyOwner() + " 正在占用 NFO 写入通道"
+		slog.Info(label+"跳过", "task", task.Name, "scope", scope, "reason", reason)
+		return scheduledBusy(reason)
 	}
-	libraryID := paramInt64(task.Params, "library_id")
-	limit := int(paramInt64(task.Params, "limit"))
-
-	if owner := a.nfoBusyOwnerFor(task.ID); owner != "" {
-		slog.Info("计划任务刮削跳过", "task", task.Name, "scope", scope,
-			"reason", owner+" 正在占用 NFO 写入通道")
-		return scheduledBusy(owner + " 正在占用 NFO 写入通道")
-	}
-	total, err := a.db.CountMoviesForScrape(libraryID, onlyMissing)
 	if err != nil {
-		slog.Error("计划任务刮削统计待刮削影片失败，本次未执行", "task", task.Name, "scope", scope,
-			"library_id", libraryID, "only_missing", onlyMissing, "error", err)
+		slog.Error(label+"读取候选失败，本次未执行", "task", task.Name, "scope", scope, "error", err)
 		return err
 	}
 	if total == 0 {
-		slog.Info("计划任务刮削跳过：没有符合条件的影片", "task", task.Name, "scope", scope,
-			"library_id", libraryID, "only_missing", onlyMissing)
+		slog.Info(label+"跳过："+empty, "task", task.Name, "scope", scope)
 		return nil
 	}
-	if err := a.beginScrapeFor("scrape", total, 0, task.ID); err != nil {
-		if errors.Is(err, errServerShuttingDown) {
-			return context.Canceled
-		}
-		slog.Info("计划任务刮削跳过", "task", task.Name, "scope", scope,
-			"reason", "同类刮削任务正在进行")
-		return scheduledBusy("同类刮削任务正在进行")
-	}
-	slog.Info("计划任务刮削启动", "task", task.Name, "scope", scope, "total", total,
-		"library_id", libraryID, "limit", limit, "only_missing", onlyMissing, "overwrite", overwrite)
-	return a.executeScrape(cfg, scraper.RunOptions{
-		LibraryID: libraryID, OnlyMissing: onlyMissing, Limit: limit, Overwrite: overwrite,
-	})
-}
-
-// runScheduledScrapeAvatars 定时补演员头像。
-func (a *App) runScheduledScrapeAvatars(task scheduler.Task) error {
-	scope := scheduledScope(task.Params)
-	cfg := a.scrapeConfig()
-	if !cfg.Configured() {
-		slog.Warn("计划任务头像补全未执行：未配置 MetaTube 地址或 token", "task", task.Name, "scope", scope)
-		return errors.New("未配置 MetaTube 地址或 token")
-	}
-	libraryID := paramInt64(task.Params, "library_id")
-	limit := int(paramInt64(task.Params, "limit"))
-
-	if owner := a.nfoBusyOwnerFor(task.ID); owner != "" {
-		slog.Info("计划任务头像补全跳过", "task", task.Name, "scope", scope,
-			"reason", owner+" 正在占用 NFO 写入通道")
-		return scheduledBusy(owner + " 正在占用 NFO 写入通道")
-	}
-	names, err := a.db.ActorsMissingAvatar(libraryID, limit)
-	if err != nil {
-		slog.Error("计划任务头像补全统计缺头像演员失败，本次未执行", "task", task.Name, "scope", scope,
-			"library_id", libraryID, "limit", limit, "error", err)
-		return err
-	}
-	if len(names) == 0 {
-		slog.Info("计划任务头像补全跳过：没有缺头像的演员", "task", task.Name, "scope", scope,
-			"library_id", libraryID, "limit", limit)
-		return nil
-	}
-	if err := a.beginScrapeFor("scrape_avatars", len(names), 0, task.ID); err != nil {
-		if errors.Is(err, errServerShuttingDown) {
-			return context.Canceled
-		}
-		slog.Info("计划任务头像补全跳过", "task", task.Name, "scope", scope,
-			"reason", "同类刮削任务正在进行")
-		return scheduledBusy("同类刮削任务正在进行")
-	}
-	slog.Info("计划任务头像补全启动", "task", task.Name, "scope", scope, "actors", len(names),
-		"library_id", libraryID, "limit", limit)
-	return a.executeScrapeAvatars(cfg, libraryID, limit)
+	slog.Info(label+"启动", "task", task.Name, "scope", scope, "total", total)
+	return run()
 }

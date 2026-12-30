@@ -108,13 +108,14 @@ func refreshScrapeGroup(ctx context.Context, s *store.Store, lib store.Library, 
 				if !file.present {
 					return fmt.Errorf("saved NFO is missing: %s", write.NFOPath)
 				}
-				file.meta, err = nfo.ReadBytes(file.data)
+				meta, err := nfo.ReadBytes(file.data)
 				if err != nil {
 					return fmt.Errorf("parse %s: %w", write.NFOPath, err)
 				}
+				file.meta = &meta
 				inputs.nfos[write.NFOPath] = file
 			}
-			applyMeta(&update.Movie, file.meta, write.NFOPath, member.content, member.digest)
+			applyMeta(&update.Movie, *file.meta, write.NFOPath, member.content, member.digest)
 			setSource(&update.Movie, member.content)
 			for _, actor := range file.meta.Actors {
 				update.Actors = append(update.Actors, store.ActorRef{Name: actor.Name, AvatarURL: strings.TrimSpace(actor.Thumb)})

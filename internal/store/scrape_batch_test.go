@@ -45,7 +45,7 @@ func TestMoviesForScrapeBatchCursor(t *testing.T) {
 
 func TestMoviesForScrapeBatchOnlyMissingAndLibrary(t *testing.T) {
 	s, libID := newFeatureStore(t)
-	otherLib, err := s.AddLibrary("其他", "/tmp/other")
+	otherLib, err := s.AddLibrary("其他", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestMoviesForScrapeBatchOnlyMissingAndLibrary(t *testing.T) {
 
 func TestScrapeQueriesConsistentAtBoundaries(t *testing.T) {
 	s, libID := newFeatureStore(t)
-	other, err := s.AddLibrary("其他", "/tmp/other")
+	other, err := s.AddLibrary("其他", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

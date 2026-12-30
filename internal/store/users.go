@@ -212,10 +212,10 @@ func (s *Store) ValidateAccessTokenUser(token string, now time.Time, ttl time.Du
 	return userID, true, nil
 }
 
-// APIKeyUser 返回 API 密钥所属账户（旧行默认 1 = 管理员）。
+// APIKeyUser 只接受有稳定身份的密钥；外部写入的无身份行不参与鉴权。
 func (s *Store) APIKeyUser(key string) (int64, bool, error) {
 	var userID int64
-	err := s.db.QueryRow("SELECT user_id FROM api_keys WHERE key=?", apiKeyHash(key)).Scan(&userID)
+	err := s.db.QueryRow("SELECT user_id FROM api_keys WHERE key=? AND stable_id<>''", apiKeyHash(key)).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -250,7 +250,7 @@ func (s *Store) RequestCredentialUser(token string, userID int64, session bool) 
 	var u User
 	var admin int
 	digest := apiKeyHash(token)
-	query := `SELECT u.id,u.name,u.is_admin,u.created_at,u.auth_generation FROM users u JOIN api_keys k ON k.user_id=u.id WHERE k.key=? AND u.id=?`
+	query := `SELECT u.id,u.name,u.is_admin,u.created_at,u.auth_generation FROM users u JOIN api_keys k ON k.user_id=u.id WHERE k.key=? AND k.stable_id<>'' AND u.id=?`
 	args := []any{digest, userID}
 	if session {
 		digest = tokenHash(token)

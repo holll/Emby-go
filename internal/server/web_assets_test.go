@@ -12,11 +12,14 @@ var webShellAssetRef = regexp.MustCompile(`/web/[A-Za-z0-9._/-]+`)
 
 // TestWebShellAssetsAreServed 校验外壳引用的每个静态资源都真的能被服务端返回。
 //
-// 前端资源既要在 `//go:embed` 列表里，也要在路由表里，两处任缺一处，浏览器拿到的
-// 就是 404（页面照样渲染，只是对应模块整体失效），node 侧测试读的是磁盘文件，
-// 覆盖不到这条链路。
+// 用真实 HTTP 校验嵌入白名单，避免磁盘上的资源存在、发布包却缺失。
 func TestWebShellAssetsAreServed(t *testing.T) {
 	_, ts, _ := contractEnv(t)
+	for _, path := range []string{"/web/index.html", "/web/login.html", "/web/favicon.ico", "/web/unknown.js"} {
+		if resp, _ := embyRaw(t, ts, http.MethodGet, path, "", ""); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", path, resp.StatusCode)
+		}
+	}
 	for _, page := range []string{"/", "/admin"} {
 		resp, body := embyRaw(t, ts, http.MethodGet, page, "", "")
 		if resp.StatusCode != http.StatusOK {

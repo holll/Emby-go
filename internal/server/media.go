@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -861,6 +862,15 @@ func (a *App) mediaSourceFor(m store.Movie, sourceID, mediaSourceID, sourcePath,
 	if displayName == "" {
 		displayName = mediaSourceName(m, sourcePath)
 	}
+	if entry.quality != "" {
+		if !strings.EqualFold(displayName, entry.quality) {
+			displayName += " · " + entry.quality
+		}
+		mediaFile, _ := url.PathUnescape(entry.mediaFile)
+		if (bluRayMarker.MatchString(filepath.Base(sourcePath)) || bluRayMarker.MatchString(mediaFile)) && !strings.Contains(displayName, "蓝光") {
+			displayName += " · 蓝光"
+		}
+	}
 	source := gin.H{
 		"Id":                         mediaSourceID,
 		"Name":                       displayName,
@@ -1045,12 +1055,21 @@ func respondMediaJSON(c *gin.Context, body []byte) {
 	c.JSON(http.StatusOK, payload)
 }
 
-// mediaSourceName 返回 MediaSource 的展示名。真实 Emby 用媒体文件名（去扩展名），
-// 而非影片标题；本服务的媒体是 .strm 指向的远程直链，故取直链的文件名，取不到回退标题。
+// mediaSourceName returns the fallback when no explicit version label is set.
+// An unmarked source is the original even if another source is the default.
 func mediaSourceName(m store.Movie, sourcePath string) string {
 	if sourcePath == "" {
 		sourcePath = m.SourcePath
 	}
+	if m.VersionGroupKey != "" {
+		stem := strings.TrimSuffix(filepath.Base(sourcePath), filepath.Ext(sourcePath))
+		if stem == filepath.Base(filepath.Dir(sourcePath)) {
+			return "原版"
+		}
+	} else if scanner.IsUnmarkedSTRM(sourcePath) {
+		return "原版"
+	}
+	// Named standalone sources and CD parts keep the remote filename fallback.
 	if base := store.CleanDisplayName(mediaFileName(sourcePath)); base != "" {
 		return base
 	}
@@ -1108,9 +1127,10 @@ func (a *App) sourceMediaInfo(m store.Movie, strmPath string) nfoCacheEntry {
 	file, ok, changed := readMediaInfoFile(strmPath)
 	if ok {
 		if info, err := infoFromMediaInfo(file); err == nil {
-			streams := buildStreams(streamDetailsFromProbe(info))
+			details := streamDetailsFromProbe(info)
+			streams := buildStreams(details)
 			if len(streams) > 0 {
-				return nfoCacheEntry{streams: streams, size: info.SizeBytes, runtime: info.DurationSeconds, bitrate: info.Bitrate, probed: true}
+				return nfoCacheEntry{streams: streams, size: info.SizeBytes, runtime: info.DurationSeconds, bitrate: info.Bitrate, quality: sourceQuality(details.Video), mediaFile: file.MediaFile, probed: true}
 			}
 		}
 	}
@@ -1141,6 +1161,7 @@ func (a *App) probeMatchedNFO(m store.Movie, strmPath string) (nfoCacheEntry, bo
 	if err != nil || !entry.source.MatchesSource(url, hash) {
 		return nfoCacheEntry{}, false
 	}
+	entry.mediaFile = mediaBaseName(url)
 	return entry, true
 }
 
@@ -1154,21 +1175,9 @@ func genericVideoStream() []gin.H {
 // 文件每次被改写都会留下一条新条目，到上限时整体清空（而不是 LRU：这里只需要防泄漏）。
 const nfoCacheMaxEntries = 20000
 
-// nfoEntry 读取并缓存 NFO 的流信息、体积与「是否已探测」。
-//
-// 缓存键是「NFO 路径 + 文件 tag（mtime）」，不是纯路径 + 固定 TTL：
-// 列表页带上 MediaSources 时一部片就要读一个 NFO，媒体盘慢的时候
-// 「100 部片 2.6 秒」几乎全是这些读盘，而 2 分钟 TTL 一到期就重来一遍。
-// 用 mtime 做键之后，文件没变就一直命中，外部改了 NFO（mtime 变）立刻重读。
-// tag 本身有 5 分钟进程内缓存，命中路径不会每次都 stat 媒体盘。
-func (a *App) nfoEntry(m store.Movie) nfoCacheEntry {
-	return a.nfoEntryForSource(m, m.SourcePath)
-}
-
-// nfoEntryForSource validates the effective NFO probe against the requested
-// source. For version groups the unmarked anchor may keep using the shared NFO
-// (or its read-only legacy fallback); marked members only reach this through
-// probeMatchedNFO.
+// nfoEntryForSource 按请求的播放源校验 NFO 探测信息。无标版本可读共享 NFO 或
+// 旧路径，带标版本仅在 probeMatchedNFO 匹配时使用。缓存按路径和 mtime 区分，
+// 文件 tag 在进程内缓存 5 分钟，避免列表页逐片访问媒体盘。
 func (a *App) nfoEntryForSource(m store.Movie, sourcePath string) nfoCacheEntry {
 	if sourcePath == "" {
 		sourcePath = m.SourcePath
@@ -1184,6 +1193,7 @@ func (a *App) nfoEntryForSource(m store.Movie, sourcePath string) nfoCacheEntry 
 			changed := err == nil && (entry.source.ProbeHash != "" || strings.TrimSpace(entry.source.ProbeURL) != "")
 			return nfoCacheEntry{streams: genericVideoStream(), runtime: entry.runtime, stale: true, sourceChanged: changed}
 		}
+		entry.mediaFile = mediaBaseName(url)
 	}
 	return entry
 }
@@ -1220,6 +1230,9 @@ func (a *App) cachedNFOEntry(path string) nfoCacheEntry {
 		if details := meta.FileInfo.StreamDetails; details != nil {
 			if out := buildStreams(details); len(out) > 0 {
 				entry.streams, entry.probed, entry.neg = out, true, false
+				if entry.hasProbeSource() {
+					entry.quality = sourceQuality(details.Video)
+				}
 			}
 		}
 	}
@@ -1443,6 +1456,24 @@ func audioCodecDisplayName(codec, profile string) string {
 		return strings.ToUpper(profile)
 	}
 	return strings.ToUpper(codec)
+}
+
+// A release marker is evidence of origin, unlike container, bitrate or pixels.
+var bluRayMarker = regexp.MustCompile(`(?i)(^|[\s._\[\]()-])blu[ ._-]?ray($|[\s._\[\]()-])`)
+
+func sourceQuality(video *nfo.VideoStream) string {
+	if video == nil || video.Width <= 0 || video.Height <= 0 {
+		return ""
+	}
+	// Include UHD/DCI encodes cropped vertically; don't promote QHD to 4K.
+	if video.Width >= 3840 && video.Width <= 4096 && video.Height >= 1600 && video.Height <= 2160 {
+		return "4K"
+	}
+	scan := "p"
+	if strings.EqualFold(video.ScanType, "interlaced") {
+		scan = "i"
+	}
+	return strconv.Itoa(video.Height) + scan
 }
 
 // resolutionLabel 把像素尺寸换算为 Emby 的展示档位。

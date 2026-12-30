@@ -15,15 +15,15 @@ func TestMoveLibraryReorders(t *testing.T) {
 	}
 	defer s.Close()
 
-	a, err := s.AddLibrary("A", "/tmp/lib-a")
+	a, err := s.AddLibrary("A", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.AddLibrary("B", "/tmp/lib-b")
+	b, err := s.AddLibrary("B", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := s.AddLibrary("C", "/tmp/lib-c")
+	c, err := s.AddLibrary("C", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,11 +86,11 @@ func TestLibraryCounts(t *testing.T) {
 	}
 	defer s.Close()
 
-	l1, err := s.AddLibrary("L1", "/tmp/c1")
+	l1, err := s.AddLibrary("L1", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	l2, err := s.AddLibrary("L2", "/tmp/c2")
+	l2, err := s.AddLibrary("L2", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

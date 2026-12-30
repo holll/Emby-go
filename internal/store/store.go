@@ -267,8 +267,7 @@ func (s *Store) HasAdministrator() (bool, error) {
 	return count > 0, nil
 }
 
-// InitializeAdministrator 创建 id=1 的初始管理员。批次 84 起写入 users 表；
-// administrators 同步写一份，供回退到旧二进制时仍可登录。
+// InitializeAdministrator 在 users 中创建 id=1 的初始管理员。
 func (s *Store) InitializeAdministrator(username, password string) error {
 	hash, err := passwordHash(password)
 	if err != nil {
@@ -276,10 +275,7 @@ func (s *Store) InitializeAdministrator(username, password string) error {
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	return s.writeTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec("INSERT INTO users(id,name,password_hash,is_admin,created_at,updated_at) VALUES(1,?,?,1,?,?)", username, hash, now, now); err != nil {
-			return err
-		}
-		_, err := tx.Exec("INSERT OR IGNORE INTO administrators(id,username,password_hash,created_at) VALUES(1,?,?,?)", username, hash, now)
+		_, err := tx.Exec("INSERT INTO users(id,name,password_hash,is_admin,created_at,updated_at) VALUES(1,?,?,1,?,?)", username, hash, now, now)
 		return err
 	})
 }
@@ -304,19 +300,6 @@ func tokenHash(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// isTokenHash 判断行内值是否已是摘要（兼容迁移前的明文行）。
-func isTokenHash(v string) bool {
-	if len(v) != 64 {
-		return false
-	}
-	for _, c := range v {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 // apiKeyHash 是 API 密钥的摘要（密钥本身为 192 位随机值，SHA-256 足够）。
 func apiKeyHash(key string) string {
 	sum := sha256.Sum256([]byte(key))
@@ -324,7 +307,7 @@ func apiKeyHash(key string) string {
 }
 
 // APIKey 长期凭据：与登录令牌一样可作 X-Emby-Token / api_key 调用 Emby API。
-// D03：库里只存 SHA-256 摘要与前缀；Key 仅创建响应返回一次，列表为空。
+// 库里只存 SHA-256 摘要与前缀；明文只在创建或轮转成功时返回一次。
 type APIKey struct {
 	ID        string `json:"id"`
 	Key       string `json:"key,omitempty"`
@@ -336,7 +319,7 @@ type APIKey struct {
 }
 
 func (s *Store) APIKeys() ([]APIKey, error) {
-	rows, err := s.db.Query("SELECT COALESCE(stable_id,''),COALESCE(key_prefix,''),name,created_at,version,COALESCE(rotated_at,'') FROM api_keys ORDER BY created_at DESC, key")
+	rows, err := s.db.Query("SELECT stable_id,COALESCE(key_prefix,''),name,created_at,version,COALESCE(rotated_at,'') FROM api_keys WHERE stable_id<>'' ORDER BY created_at DESC, key")
 	if err != nil {
 		return nil, err
 	}
@@ -352,37 +335,6 @@ func (s *Store) APIKeys() ([]APIKey, error) {
 		out = append(out, v)
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) AddLibrary(name, path string) (Library, error) {
-	var out Library
-	err := s.writeTx(func(tx *sql.Tx) error {
-		out = Library{}
-		var id int64
-		err := tx.QueryRow("SELECT library_id FROM library_paths WHERE path=?", path).Scan(&id)
-		switch {
-		case err == nil:
-			if _, err := tx.Exec("UPDATE libraries SET name=? WHERE id=?", name, id); err != nil {
-				return err
-			}
-		case errors.Is(err, sql.ErrNoRows):
-			if err := tx.QueryRow("INSERT INTO libraries(name,path) VALUES(?,?) ON CONFLICT(path) DO UPDATE SET name=excluded.name RETURNING id", name, path).Scan(&id); err != nil {
-				return fmt.Errorf("insert library %q: %w", path, err)
-			}
-		default:
-			return err
-		}
-		if _, err := tx.Exec("INSERT OR IGNORE INTO library_paths(library_id,path,position) VALUES(?,?,(SELECT COALESCE(MAX(position)+1,0) FROM library_paths WHERE library_id=?))", id, path, id); err != nil {
-			return err
-		}
-		var loadErr error
-		out, loadErr = loadLibraryByID(tx, id)
-		return loadErr
-	})
-	if err != nil {
-		return Library{}, err
-	}
-	return out, nil
 }
 
 // Library 按 id 返回单个启用的媒体库。
@@ -1806,48 +1758,6 @@ var entityColumns = map[string]string{
 	"Genre":  "genres",
 	"Tag":    "tags",
 	"Studio": "studios",
-}
-
-// EntityPoster 为某个实体（Genre/Tag/Studio/Person）挑一部最近入库且有海报的影片
-// 作为代表性封面，返回其 poster 路径。collection 可限定合集范围（""/"*"/具体名）。
-func (s *Store) EntityPoster(kind, name string, libraryID int64, collection string) (string, error) {
-	query := `SELECT poster_path FROM movies
-		WHERE status IN ('success','manual') AND poster_path<>''`
-	args := []any{}
-	if libraryID > 0 {
-		query += " AND library_id=?"
-		args = append(args, libraryID)
-	}
-	if collection == "*" {
-		query += " AND COALESCE(collection,'') <> ''"
-	} else if collection != "" {
-		query += " AND collection=?"
-		args = append(args, collection)
-	}
-	if kind == "Person" {
-		query += " AND EXISTS (SELECT 1 FROM movie_actors ma WHERE ma.movie_id=movies.id AND ma.actor_name=?)"
-		args = append(args, name)
-	} else {
-		column, ok := entityColumns[kind]
-		if !ok {
-			return "", nil
-		}
-		pattern := "%\"" + escapeLike(strings.ReplaceAll(name, `"`, "")) + "\"%"
-		if kind == "Tag" {
-			query += " AND (tags LIKE ? ESCAPE '\\' OR version_tags LIKE ? ESCAPE '\\')"
-			args = append(args, pattern, pattern)
-		} else {
-			query += " AND " + column + " LIKE ? ESCAPE '\\'"
-			args = append(args, pattern)
-		}
-	}
-	query += " ORDER BY id DESC LIMIT 1"
-	var path string
-	err := s.db.QueryRow(query, args...).Scan(&path)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return path, err
 }
 
 // RepresentativeArt 返回媒体库“主视觉”路径：优先取最近入库且带 fanart 的宽图，

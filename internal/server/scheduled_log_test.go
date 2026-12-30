@@ -201,7 +201,7 @@ func TestScheduledScrapeSkipLogsOwnerAndScope(t *testing.T) {
 func TestScheduledScrapeAvatarsSkipLogsScope(t *testing.T) {
 	logs := captureLogs(t)
 	a := newScheduledLogApp(t)
-	if err := a.runScheduledScrapeAvatars(scheduler.Task{ID: 12, Name: "补头像", Type: "scrape_avatars",
+	if err := a.runScheduledScrape(scheduler.Task{ID: 12, Name: "补头像", Type: "scrape_avatars",
 		Params: map[string]any{"library_id": float64(5), "limit": float64(9)}}); err == nil {
 		t.Fatal("未配置时应失败")
 	}
@@ -243,7 +243,7 @@ func TestExecuteScrapeAvatarsEndLogCarriesScopeAndElapsed(t *testing.T) {
 	configureScrape(t, a)
 	// 与影片刮削同源：结束日志要能带出失败首因，不再要求运维去翻进度接口。
 	a.addScrapeFailure("演员 某演员：上游头像 404")
-	if err := a.executeScrapeAvatars(a.scrapeConfig(), 7, 11); err != nil {
+	if err := a.executeScrapeAvatars(a.scrapeConfig(), 7, 11, nil); err != nil {
 		t.Fatalf("空库补头像不应报错: %v", err)
 	}
 	joined := logs()

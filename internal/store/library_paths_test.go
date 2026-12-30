@@ -32,7 +32,7 @@ func TestLibraryPathsPersistUpdateAndValidate(t *testing.T) {
 	}
 	defer s.Close()
 
-	lib, err := s.AddLibraryWithPaths("  Movies  ", []string{a, b})
+	lib, err := s.AddLibrary("  Movies  ", a, b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,13 +54,16 @@ func TestLibraryPathsPersistUpdateAndValidate(t *testing.T) {
 		t.Fatalf("libraries = %+v", libs)
 	}
 
-	// 旧 AddLibrary 命中非首个路径时只改名，不丢失多目录配置。
-	renamed, err := s.AddLibrary("Renamed", b)
+	// 次根也不能被另一个库接管；显式改名保留全部根目录。
+	if _, err := s.AddLibrary("Overlap", b); !errors.Is(err, ErrLibraryRootConflict) {
+		t.Fatalf("secondary root conflict: %v", err)
+	}
+	renamed, err := s.UpdateLibrary(lib.ID, "Renamed", loaded.Paths)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if renamed.ID != lib.ID || renamed.Name != "Renamed" || !reflect.DeepEqual(renamed.Paths, []string{a, b}) {
-		t.Fatalf("legacy rename = %+v", renamed)
+		t.Fatalf("rename = %+v", renamed)
 	}
 
 	// 更新名称与完整路径列表（顺序、增删同时生效）。
@@ -91,13 +94,13 @@ func TestLibraryPathsPersistUpdateAndValidate(t *testing.T) {
 	}
 
 	// 其他库占用同一根目录、父目录，或索引来源落在候选根目录中，均视为冲突。
-	if _, err := s.AddLibraryWithPaths("Other", []string{parent}); err != nil {
+	if _, err := s.AddLibrary("Other", parent); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.UpdateLibrary(lib.ID, "Movies", []string{a, child}); !errors.Is(err, ErrLibraryRootConflict) {
 		t.Fatalf("nested other library err = %v, want ErrLibraryRootConflict", err)
 	}
-	if _, err := s.AddLibraryWithPaths("Overlap", []string{parent}); !errors.Is(err, ErrLibraryRootConflict) {
+	if _, err := s.AddLibrary("Overlap", parent); !errors.Is(err, ErrLibraryRootConflict) {
 		t.Fatalf("overlap err = %v, want ErrLibraryRootConflict", err)
 	}
 	otherLib, err := s.Libraries()
@@ -122,7 +125,7 @@ func TestLibraryPathsPersistUpdateAndValidate(t *testing.T) {
 	}, 0, time.Time{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddLibraryWithPaths("Archived", []string{staleDir}); !errors.Is(err, ErrLibraryRootConflict) {
+	if _, err := s.AddLibrary("Archived", staleDir); !errors.Is(err, ErrLibraryRootConflict) {
 		t.Fatalf("archived source conflict err = %v, want ErrLibraryRootConflict", err)
 	}
 

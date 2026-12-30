@@ -21,7 +21,7 @@ func TestMetadataEditAndRereadRejectConcurrentScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !app.beginScan(1, 0, scanner.ScanModeFull) {
+	if !app.beginScanFor(1, 0, scanner.ScanModeFull, 0) {
 		t.Fatal("无法占用扫描通道")
 	}
 	for _, kind := range []struct{ method, suffix, body string }{

@@ -128,7 +128,7 @@ func TestAccessTokensStoredAsDigest(t *testing.T) {
 	if err := s.db.QueryRow("SELECT token FROM access_tokens").Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored == token || !isTokenHash(stored) || stored != tokenHash(token) {
+	if stored == token || len(stored) != 64 || stored != tokenHash(token) {
 		t.Fatalf("session not hashed: %q", stored)
 	}
 	if _, ok, err := s.ValidateAccessTokenUser(token, time.Now(), 0); err != nil || !ok {

@@ -78,10 +78,11 @@ func TestScanDiscoveryScopesCommittedNewMoviesAndRunsSeparately(t *testing.T) {
 		}
 	}
 
-	const scanTaskID = int64(91)
-	if _, created, err := app.registerScanTask(scanTaskID, "scan", 0, scanner.ScanModeFull, false, "", "", time.Now()); err != nil || !created {
+	registered, created, err := app.registerScanTask(0, scanner.ScanModeFull, false, "", "", time.Now())
+	if err != nil || !created {
 		t.Fatalf("register scan task: created=%t err=%v", created, err)
 	}
+	scanTaskID := registered.ID
 	app.runAsyncScan(scanTaskID, 0, scanner.ScanModeFull, false)
 	scanTask, err := app.scanTaskByID(scanTaskID)
 	if err != nil || scanTask.Status != "succeeded" || scanTask.Result == nil {
@@ -108,7 +109,7 @@ func TestScanDiscoveryScopesCommittedNewMoviesAndRunsSeparately(t *testing.T) {
 	app.scrapeTaskMu.RLock()
 	status := app.scrapeStatus
 	app.scrapeTaskMu.RUnlock()
-	if !status.Running || status.ScanTaskID != 91 || status.Kind != "scan_discovery" {
+	if !status.Running || status.ScanTaskID != scanTaskID || status.Kind != "scan_discovery" {
 		t.Fatalf("discovery progress linkage=%+v", status)
 	}
 	if app.claimNFO("probe") {

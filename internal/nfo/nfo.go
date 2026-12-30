@@ -342,7 +342,7 @@ func ReadBytes(b []byte) (MovieMeta, error) {
 	// Keep legacy reads of namespaced root documents unchanged (the updater
 	// already refuses to rewrite those documents).
 	text := string(b)
-	elements, _, root, err := directElements(text)
+	elements, _, root, err := directElements(text, nil)
 	if err != nil {
 		return MovieMeta{}, err
 	}
@@ -426,7 +426,7 @@ func SaveFileInfo(path string, meta FileInfoMeta, details *StreamDetails) error 
 		return err
 	}
 	text := string(raw)
-	elements, closing, root, err := directElements(text)
+	elements, closing, root, err := directElements(text, nil)
 	if err != nil {
 		return err
 	}

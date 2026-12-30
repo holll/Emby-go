@@ -1,6 +1,7 @@
 package scanner
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -121,8 +122,7 @@ type groupInputs struct {
 	versionNFOPath        string
 	versionNFOConflict    bool
 	primary               int
-	parts                 []int
-	nfos                  map[string]nfoFileInput // key: "sidecar:"|shared:"|legacy:" path"
+	nfos                  map[string]nfoFileInput // key: kind + ":" + path（刮削刷新只用路径）
 	records               []recordPlan
 	images                []imageSnapshot
 	snapshot              groupSnapshot
@@ -667,14 +667,11 @@ func versionGroupBlock(inputs *groupInputs) (string, []store.ScanConflict, bool)
 }
 
 func readGroupInputs(lib store.Library, key string, group []candidate, probeSparseArtwork bool, versionCtx store.VersionGroupContext) (*groupInputs, error) {
-	sorted := append([]candidate(nil), group...)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].part != sorted[j].part {
-			return sorted[i].part < sorted[j].part
-		}
-		return sorted[i].path < sorted[j].path
+	sorted := slices.Clone(group)
+	slices.SortFunc(sorted, func(a, b candidate) int {
+		return cmp.Or(cmp.Compare(a.part, b.part), strings.Compare(a.path, b.path))
 	})
-	inputs := &groupInputs{key: key, library: lib, nfos: make(map[string]nfoFileInput), probeSparseArtwork: probeSparseArtwork}
+	inputs := &groupInputs{key: key, library: lib, nfos: make(map[string]nfoFileInput), members: make([]memberInput, 0, len(group)), probeSparseArtwork: probeSparseArtwork}
 	for _, item := range sorted {
 		member, err := readMemberInput(item)
 		if err != nil {
@@ -710,18 +707,7 @@ func readGroupInputs(lib store.Library, key string, group []candidate, probeSpar
 				inputs.primary = i
 			}
 		}
-		for _, part := range parts {
-			for i, member := range inputs.members {
-				if member.candidate.path == part.path {
-					inputs.parts = append(inputs.parts, i)
-				}
-			}
-		}
-		record := recordPlan{member: inputs.members[inputs.primary].candidate}
-		for _, partIndex := range inputs.parts {
-			record.parts = append(record.parts, inputs.members[partIndex].candidate)
-		}
-		inputs.records = []recordPlan{record}
+		inputs.records = []recordPlan{{member: primary, parts: parts}}
 	default:
 		for _, member := range inputs.members {
 			inputs.records = append(inputs.records, recordPlan{member: member.candidate})
@@ -734,7 +720,7 @@ func readGroupInputs(lib store.Library, key string, group []candidate, probeSpar
 			return nil, err
 		}
 		inputs.nfos["shared:"+shared] = sharedInput
-		var legacyPresent []nfoFileInput
+		var legacyPresent []string
 		for _, member := range inputs.members {
 			if member.candidate.anchor {
 				continue
@@ -749,7 +735,7 @@ func readGroupInputs(lib store.Library, key string, group []candidate, probeSpar
 			}
 			inputs.nfos["legacy:"+legacy] = legacyInput
 			if legacyInput.present {
-				legacyPresent = append(legacyPresent, legacyInput)
+				legacyPresent = append(legacyPresent, legacy)
 			}
 		}
 		switch {
@@ -758,7 +744,7 @@ func readGroupInputs(lib store.Library, key string, group []candidate, probeSpar
 			inputs.versionNFOPath = shared
 		case len(legacyPresent) == 1:
 			inputs.versionNFOKind = "legacy"
-			inputs.versionNFOPath = legacyPresent[0].path
+			inputs.versionNFOPath = legacyPresent[0]
 		case len(legacyPresent) > 1:
 			inputs.versionNFOConflict = true
 		}
@@ -767,13 +753,13 @@ func readGroupInputs(lib store.Library, key string, group []candidate, probeSpar
 		record := &inputs.records[i]
 		if !inputs.versionGroup {
 			sidecar := nfo.SidecarPath(record.member.path, false)
-			shared := nfo.SidecarPath(record.member.path, true)
 			sidecarInput, err := readNFOFile(sidecar)
 			if err != nil {
 				return nil, err
 			}
 			inputs.nfos["sidecar:"+sidecar] = sidecarInput
 			if len(record.parts) > 0 {
+				shared := nfo.SidecarPath(record.member.path, true)
 				sharedInput, err := readNFOFile(shared)
 				if err != nil {
 					return nil, err
@@ -787,7 +773,6 @@ func readGroupInputs(lib store.Library, key string, group []candidate, probeSpar
 			return nil, err
 		}
 		inputs.images = append(inputs.images, images...)
-
 	}
 	return inputs, nil
 }
@@ -804,20 +789,16 @@ func partPaths(parts []candidate) []string {
 }
 
 type nfoFileInput struct {
-	path     string
-	present  bool
-	missing  bool
-	digest   string
-	data     []byte
-	meta     nfo.MovieMeta
-	parseErr error
+	scanSidecar
+	digest string
+	meta   *nfo.MovieMeta // 仅刮削刷新缓存已解析的共享 NFO
 }
 
 func readNFOFile(path string) (nfoFileInput, error) {
 	for range 2 {
 		before, err := os.Stat(path)
 		if errors.Is(err, os.ErrNotExist) {
-			return nfoFileInput{path: path, missing: true}, nil
+			return nfoFileInput{scanSidecar: scanSidecar{path: path}}, nil
 		}
 		if err != nil {
 			return nfoFileInput{}, err
@@ -834,7 +815,7 @@ func readNFOFile(path string) (nfoFileInput, error) {
 			continue
 		}
 		sum := sha256.Sum256(data)
-		return nfoFileInput{path: path, present: true, digest: hex.EncodeToString(sum[:]), data: data}, nil
+		return nfoFileInput{scanSidecar: scanSidecar{path: path, present: true, data: data}, digest: hex.EncodeToString(sum[:])}, nil
 	}
 	return nfoFileInput{}, fmt.Errorf("NFO changed during read: %s", path)
 }
@@ -861,8 +842,6 @@ func sameInventory(a, b map[string][]candidate) bool {
 	return true
 }
 
-func (n nfoFileInput) missingOrInvalid() bool { return !n.present || n.parseErr != nil }
-
 // snapshotImages mirrors imageutil's ordered selection, but does not hide I/O errors.
 func snapshotImages(dir, sourcePath string, probeSparseArtwork bool) ([]imageSnapshot, error) {
 	if probeSparseArtwork && onlyMediaSidecars(dir) {
@@ -872,7 +851,13 @@ func snapshotImages(dir, sourcePath string, probeSparseArtwork bool) ([]imageSna
 			{Source: sourcePath, Kind: "landscape"},
 		}, nil
 	}
-	var result []imageSnapshot
+	return orderedArtwork(dir, sourcePath, true)
+}
+
+// Group fingerprints require complete evidence. Single-file rescans retain
+// the best-effort primary image lookup; extra backdrop errors always surface.
+func orderedArtwork(dir, sourcePath string, strict bool) ([]imageSnapshot, error) {
+	result := make([]imageSnapshot, 0, 3)
 	for _, kind := range []string{"poster", "backdrop", "landscape"} {
 		if kind == "poster" && sourcePath != "" {
 			path := filepath.Join(dir, filepath.Base(sourcePath)+".poster.jpg")
@@ -881,7 +866,7 @@ func snapshotImages(dir, sourcePath string, probeSparseArtwork bool) ([]imageSna
 				result = append(result, imageSnapshot{Source: sourcePath, Kind: kind, Path: path, Present: true, Size: info.Size(), MtimeNS: info.ModTime().UnixNano()})
 				continue
 			}
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
+			if strict && err != nil && !errors.Is(err, os.ErrNotExist) {
 				return nil, err
 			}
 		}
@@ -897,7 +882,7 @@ func snapshotImages(dir, sourcePath string, probeSparseArtwork bool) ([]imageSna
 			for _, ext := range []string{".webp", ".jpg", ".jpeg", ".png", ".JPG", ".JPEG", ".PNG", ".WebP", ".WEBP"} {
 				path := filepath.Join(dir, stem+ext)
 				info, err := os.Stat(path)
-				if errors.Is(err, os.ErrNotExist) {
+				if err != nil && (!strict || errors.Is(err, os.ErrNotExist)) {
 					continue
 				}
 				if err != nil {
@@ -926,7 +911,13 @@ func (inputs *groupInputs) fingerprint() (string, error) {
 			libraryRoot = filepath.Clean(root)
 		}
 	}
-	snapshot := groupSnapshot{Version: scanFingerprintVersion, LibraryRoot: libraryRoot, GroupKey: inputs.key}
+	snapshot := groupSnapshot{
+		Version: scanFingerprintVersion, LibraryRoot: libraryRoot, GroupKey: inputs.key,
+		Sources: make([]sourceSnapshot, 0, len(inputs.members)), NFOs: make([]nfoSnapshot, 0, len(inputs.nfos)),
+		// 输入按来源逐项收集，每类主图只有一个，额外背景图已按编号去重。
+		// 指纹按路径排序，不能改变发布时 fanart2 在 fanart10 之前的顺序。
+		Images: slices.Clone(inputs.images),
+	}
 	for _, member := range inputs.members {
 		role := "standalone"
 		switch {
@@ -944,38 +935,16 @@ func (inputs *groupInputs) fingerprint() (string, error) {
 		}
 		snapshot.Sources = append(snapshot.Sources, sourceSnapshot{Path: member.candidate.path, Role: role, Part: member.candidate.part, Size: member.size, MtimeNS: member.mtimeNS, Digest: member.digest})
 	}
-	sort.Slice(snapshot.Sources, func(i, j int) bool { return snapshot.Sources[i].Path < snapshot.Sources[j].Path })
-	seenNFO := make(map[string]bool)
+	slices.SortFunc(snapshot.Sources, func(a, b sourceSnapshot) int { return strings.Compare(a.Path, b.Path) })
 	for key, file := range inputs.nfos {
 		kind, _, _ := strings.Cut(key, ":")
-		if seenNFO[kind+file.path] {
-			continue
-		}
-		seenNFO[kind+file.path] = true
 		snapshot.NFOs = append(snapshot.NFOs, nfoSnapshot{Kind: kind, Path: file.path, Present: file.present, Digest: file.digest})
 	}
-	sort.Slice(snapshot.NFOs, func(i, j int) bool {
-		if snapshot.NFOs[i].Path != snapshot.NFOs[j].Path {
-			return snapshot.NFOs[i].Path < snapshot.NFOs[j].Path
-		}
-		return snapshot.NFOs[i].Kind < snapshot.NFOs[j].Kind
+	slices.SortFunc(snapshot.NFOs, func(a, b nfoSnapshot) int {
+		return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Kind, b.Kind))
 	})
-	seenImage := make(map[string]bool)
-	for _, image := range inputs.images {
-		if seenImage[image.Source+"\x00"+image.Kind+"\x00"+image.Path] {
-			continue
-		}
-		seenImage[image.Source+"\x00"+image.Kind+"\x00"+image.Path] = true
-		snapshot.Images = append(snapshot.Images, image)
-	}
-	sort.Slice(snapshot.Images, func(i, j int) bool {
-		if snapshot.Images[i].Source != snapshot.Images[j].Source {
-			return snapshot.Images[i].Source < snapshot.Images[j].Source
-		}
-		if snapshot.Images[i].Kind != snapshot.Images[j].Kind {
-			return snapshot.Images[i].Kind < snapshot.Images[j].Kind
-		}
-		return snapshot.Images[i].Path < snapshot.Images[j].Path
+	slices.SortFunc(snapshot.Images, func(a, b imageSnapshot) int {
+		return cmp.Or(strings.Compare(a.Source, b.Source), strings.Compare(a.Kind, b.Kind), strings.Compare(a.Path, b.Path))
 	})
 	inputs.snapshot = snapshot
 	encoded, err := json.Marshal(snapshot)
@@ -1036,26 +1005,20 @@ func (inputs *groupInputs) filesStillMatch() error {
 			return ErrScanIncomplete
 		}
 	}
+	// 扫描和刮削刷新都按 records 顺序收集，每项图片顺序固定，逐段核对即可。
+	remaining := inputs.images
 	for _, record := range inputs.records {
 		images, err := snapshotImages(record.movie.OutputDir, record.movie.SourcePath, inputs.probeSparseArtwork)
 		if err != nil {
 			return err
 		}
-		originalCount := 0
-		for _, image := range inputs.images {
-			if image.Source == record.movie.SourcePath {
-				originalCount++
-			}
-		}
-		if len(images) != originalCount {
+		if len(images) > len(remaining) || !slices.Equal(remaining[:len(images)], images) {
 			return ErrScanIncomplete
 		}
-		for _, image := range images {
-			found := slices.Contains(inputs.images, image)
-			if !found {
-				return ErrScanIncomplete
-			}
-		}
+		remaining = remaining[len(images):]
+	}
+	if len(remaining) != 0 {
+		return ErrScanIncomplete
 	}
 	return nil
 }
@@ -1133,13 +1096,7 @@ func buildRecords(lib store.Library, inputs *groupInputs, manualPaths map[string
 	}
 	for i := range inputs.records {
 		record := &inputs.records[i]
-		var member memberInput
-		for _, candidate := range inputs.members {
-			if candidate.candidate.path == record.member.path {
-				member = candidate
-				break
-			}
-		}
+		member := memberFor(inputs, record.member.path)
 		if member.candidate.path == "" {
 			return nil, fmt.Errorf("source vanished from group %s", inputs.key)
 		}
@@ -1170,67 +1127,23 @@ func buildRecords(lib store.Library, inputs *groupInputs, manualPaths map[string
 		if !record.validSource {
 			continue
 		}
-		var selected nfoFileInput
-		if inputs.versionGroup {
-			switch inputs.versionNFOKind {
-			case "shared":
-				selected = inputs.nfos["shared:"+inputs.versionNFOPath]
-			case "legacy":
-				selected = inputs.nfos["legacy:"+inputs.versionNFOPath]
-			}
-		} else {
-			selected = inputs.nfos["sidecar:"+nfo.SidecarPath(record.member.path, false)]
-		}
-		if selected.present {
-			selected.meta, selected.parseErr = nfo.ReadBytes(selected.data)
-		}
-		// 记住「文件在但读不出来」的候选：换用共享 NFO 成功后才清掉这个标记。
-		unreadablePath, unreadableErr := "", error(nil)
-		if selected.present && selected.parseErr != nil {
-			unreadablePath, unreadableErr = selected.path, selected.parseErr
-		}
-		if !inputs.versionGroup && selected.missingOrInvalid() && len(record.parts) > 0 {
-			selected = inputs.nfos["shared:"+nfo.SidecarPath(record.member.path, true)]
-			if selected.present {
-				selected.meta, selected.parseErr = nfo.ReadBytes(selected.data)
-			}
-			if selected.present && selected.parseErr == nil {
-				unreadablePath, unreadableErr = "", nil
-			} else if selected.present {
-				unreadablePath, unreadableErr = selected.path, selected.parseErr
-			}
-		}
+		var sidecars [2]scanSidecar
 		if inputs.versionGroup {
 			switch inputs.versionNFOKind {
 			case "shared":
 				record.movie.NFOPath = inputs.versionNFOPath
-				record.movie.VersionNFOPath = ""
+				sidecars[0] = inputs.nfos["shared:"+inputs.versionNFOPath].scanSidecar
 			case "legacy":
-				record.movie.NFOPath = ""
 				record.movie.VersionNFOPath = inputs.versionNFOPath
+				sidecars[0] = inputs.nfos["legacy:"+inputs.versionNFOPath].scanSidecar
+			}
+		} else {
+			sidecars[0] = inputs.nfos["sidecar:"+nfo.SidecarPath(record.member.path, false)].scanSidecar
+			if len(record.parts) > 0 {
+				sidecars[1] = inputs.nfos["shared:"+nfo.SidecarPath(record.member.path, true)].scanSidecar
 			}
 		}
-		if unreadablePath != "" {
-			// 侧车存在但读不出内容：保留上一版元数据，别让空构建清空索引。
-			record.metaUnreadable = true
-			record.metaError = nfoNote(unreadablePath, unreadableErr)
-		}
-		if selected.present && selected.parseErr == nil {
-			applyMeta(&record.movie, selected.meta, selected.path, member.content, member.digest)
-			for _, actor := range selected.meta.Actors {
-				record.actors = append(record.actors, store.ActorRef{Name: actor.Name, AvatarURL: strings.TrimSpace(actor.Thumb)})
-			}
-		}
-		// Primary artwork is independent of metadata. Match the record rather
-		// than assigning the final sibling's private poster to every movie.
-		applyArtworkSnapshots(&record.movie, inputs.images)
-		setSource(&record.movie, member.content)
-		if record.movie.Status == "" {
-			record.movie.Status = "pending"
-		}
-		if manualPaths[record.member.path] && record.movie.Status == "success" {
-			record.movie.Status = "manual"
-		}
+		record.applyMetadata(member.content, member.digest, manualPaths[record.member.path], sidecars[:], inputs.images)
 	}
 	return inputs.records, nil
 }

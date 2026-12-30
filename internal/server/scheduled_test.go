@@ -54,6 +54,28 @@ func TestNormalizeParams(t *testing.T) {
 	}
 }
 
+func TestScheduledBatchParameterTypes(t *testing.T) {
+	for _, key := range []string{"library_id", "limit"} {
+		for _, bad := range []any{nil, true, "", "abc", -1, 0.5, "9223372036854775808", []any{1}} {
+			if _, err := normalizeParams("scrape", map[string]any{key: bad}); err == nil {
+				t.Errorf("accepted %s=%#v", key, bad)
+			}
+		}
+	}
+	for _, key := range []string{"only_missing", "overwrite"} {
+		for _, bad := range []any{nil, 1, "False"} {
+			if _, err := normalizeParams("scrape", map[string]any{key: bad}); err == nil {
+				t.Errorf("accepted %s=%#v", key, bad)
+			}
+		}
+	}
+	got, err := normalizeParams("scrape", map[string]any{"library_id": " 3 ", "limit": "0", "overwrite": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameJSON(t, got, `{"library_id":3,"overwrite":false}`)
+}
+
 func TestValidateScheduled(t *testing.T) {
 	enabled := true
 	ok, err := validateScheduled(scheduledRequest{Name: "  夜间扫库 ", Type: "SCAN", Cron: " 0 3 * * * ", Enabled: &enabled})

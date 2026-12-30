@@ -82,11 +82,17 @@ async function main() {
     await wait("document.querySelector('#sched-form')");
     await evaluate(`(()=>{document.querySelector('#scheduled-editor').open=true;document.querySelector('#s-name').value='Isolated mobile schedule';document.querySelector('#s-type').value='scan';document.querySelector('#s-type').dispatchEvent(new Event('change'));document.querySelector('#s-cron').value='0 3 * * *';document.querySelector('#s-enabled').checked=false;document.querySelector('#sched-form').requestSubmit();})()`);
     await wait("document.querySelector('[data-role=\"run\"]')");
+    const scheduleId = await evaluate(`document.querySelector('[data-role="run"]').dataset.id`);
+    await evaluate(`document.querySelector('[data-scheduled-manage]').click()`);
+    await wait(`document.querySelector('[data-role="edit"]').checkVisibility()`);
     await evaluate("document.querySelector('[data-role=\"edit\"]').click()");
     await wait("document.activeElement.id==='s-name'");
     await evaluate("document.querySelector('#s-name').value='Updated isolated schedule';document.querySelector('#sched-form').requestSubmit()");
     await wait("document.querySelector('.scheduled-table').textContent.includes('Updated isolated schedule')");
-    assert.equal(await evaluate("document.activeElement.dataset.role"),'edit');
+    // 保存后操作菜单重新折叠，焦点应回到同一条任务的可见「管理」入口。
+    assert.deepEqual(await evaluate(`({id:document.activeElement.dataset.scheduledManage,
+      visible:document.activeElement.checkVisibility(), editVisible:document.querySelector('[data-role="edit"]').checkVisibility()})`),
+      {id:scheduleId, visible:true, editVisible:false});
     await evaluate("document.querySelector('[data-role=\"run\"]').click()");
     await wait("document.querySelector('#scheduled-observation').textContent.includes('请求已接受')");
     assert.match(await evaluate("document.querySelector('#scheduled-observation').textContent"),/不等于执行成功/);

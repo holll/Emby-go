@@ -45,7 +45,6 @@ type App struct {
 	ws                *wsHub
 	webhookMu         sync.RWMutex // immutable dispatcher/config snapshots; never held during HTTP delivery
 	webhookUpdateMu   sync.Mutex   // serialize persistent saves with shutdown
-	webhookConfig     config.WebhookConfig
 	webhookTargets    []webhook.Target
 	webhookMulti      bool
 	webhookClosed     bool
@@ -305,9 +304,11 @@ type nfoCacheEntry struct {
 	stale         bool
 	sourceChanged bool
 	streams       []gin.H
-	size          int64 // 媒体文件字节数（探测写入）
-	bitrate       int64 // 旁文件保存的容器总码率，NFO 没有此字段
-	probed        bool  // 有可用的探测流信息
+	size          int64  // 媒体文件字节数（探测写入）
+	bitrate       int64  // 旁文件保存的容器总码率，NFO 没有此字段
+	quality       string // only from a source-bound probe
+	mediaFile     string // escaped basename from the source URL or its probe sidecar
+	probed        bool   // 有可用的探测流信息
 	ts            time.Time
 	neg           bool
 }
@@ -352,7 +353,7 @@ func newApp(cfg config.Config, cacheStore cache.Cache) (*App, error) {
 		db.Close()
 		return nil, err
 	}
-	targets, targetSpecs, effectiveWebhook, multiTarget, err := loadWebhookTargets(db, cfg.Webhook)
+	targets, multiTarget, err := loadWebhookTargets(db, cfg.Webhook)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -394,8 +395,8 @@ func newApp(cfg config.Config, cacheStore cache.Cache) (*App, error) {
 		return nil, fmt.Errorf("load IP block rules: %w", err)
 	}
 	a := &App{
-		cfg: cfg, db: db, cache: cacheStore, webhook: notifier, ws: newWSHub(), webhookConfig: effectiveWebhook,
-		webhookTargets: targetSpecs, webhookMulti: multiTarget, cacheBackend: cacheBackend, cacheOnline: cacheOnline,
+		cfg: cfg, db: db, cache: cacheStore, webhook: notifier, ws: newWSHub(),
+		webhookTargets: targets, webhookMulti: multiTarget, cacheBackend: cacheBackend, cacheOnline: cacheOnline,
 		logRetentionDays: retentionDays, applyLogRetention: logging.SetRetentionDays,
 		tags: make(map[string]tagEntry), nfos: make(map[string]nfoCacheEntry),
 		startAt:  time.Now(),
@@ -524,7 +525,7 @@ func newApp(cfg config.Config, cacheStore cache.Cache) (*App, error) {
 		slog.Warn("debug 原始请求日志已开启：密码、token、Cookie、请求体将写入 request 日志，请仅临时排障使用")
 	}
 	a.monitor = newRequestMonitor(a.startAt)
-	middlewares := append([]gin.HandlerFunc{a.monitor.middleware(), securityHeaders()}, requestDiagnostics(cfg.Debug, logging.RequestWriter(), logging.AppWriter(), a.blocklistedIP())...)
+	middlewares := append([]gin.HandlerFunc{a.monitor.middleware(), securityHeaders(), appRequestLog}, requestDiagnostics(cfg.Debug, logging.RequestWriter(), logging.AppWriter(), a.blocklistedIP())...)
 	r.Use(middlewares...)
 	r.Use(a.enforceAPIKeyScope)
 	a.router = r
@@ -676,28 +677,13 @@ func (a *App) routes() {
 	r.GET("/web", a.dashboard)
 	r.GET("/favicon.ico", a.favicon)
 	r.HEAD("/favicon.ico", a.favicon)
-	r.GET("/web/login.js", a.webAsset)
-	r.GET("/web/app.js", a.webAsset)
-	r.GET("/web/emby.js", a.webAsset)
-	r.GET("/web/player.js", a.webAsset)
-	r.GET("/web/artwork.js", a.webAsset)
-	r.GET("/web/artwork.css", a.webAsset)
-	r.GET("/web/sprites.js", a.webAsset)
-	r.GET("/web/sprites.css", a.webAsset)
-	r.GET("/web/security.js", a.webAsset)
+	for name := range assetETags {
+		if name != "web/favicon.ico" {
+			r.GET("/"+name, a.webAsset)
+		}
+	}
 	r.GET("/api/items/:id/sprites", noStore, a.requireAuth, a.webSpriteManifest)
 	r.GET("/api/items/:id/sprites/sheets/:page", noStore, a.requireAuth, a.webSpriteSheet)
-	r.GET("/web/navigation.js", a.webAsset)
-	r.GET("/web/dashboard.js", a.webAsset)
-	r.GET("/web/dashboard.css", a.webAsset)
-	r.GET("/web/webhook-settings.js", a.webAsset)
-	r.GET("/web/log-settings.js", a.webAsset)
-	r.GET("/web/log-stream.js", a.webAsset)
-	r.GET("/web/image-cache-settings.js", a.webAsset)
-	r.GET("/web/collection-cover-settings.js", a.webAsset)
-	r.GET("/web/style.css", a.webAsset)
-	r.GET("/web/task-runner.js", a.webAsset)
-	r.GET("/web/vendor/artplayer.min.js", a.webAsset)
 	r.GET("/api/health", a.health)
 	r.GET("/healthz", a.health)
 	r.GET("/api/version", noStore, a.buildInfo)
@@ -730,8 +716,6 @@ func (a *App) routes() {
 	admin.POST("/libraries/:id/move", a.adminMoveLibrary)
 	admin.POST("/libraries/:id/cover", a.adminLibraryCover)
 	admin.DELETE("/libraries/:id/cover", a.adminLibraryCoverDelete)
-	admin.POST("/scan", a.adminScan)
-	// D10：/tasks/scan 走异步任务表；旧同步 /scan 保留到验收集通过。
 	admin.POST("/tasks/scan", a.adminSubmitScan)
 	admin.GET("/tasks/:id", a.adminScanTaskStatus)
 	admin.GET("/scan/progress", a.adminScanProgress)
@@ -781,8 +765,6 @@ func (a *App) routes() {
 	admin.POST("/image-cache/trim", a.adminTrimImageCache)
 	admin.GET("/settings", a.adminSettings)
 	admin.POST("/webhook/test", a.adminWebhookTest)
-	admin.GET("/webhook/settings", a.adminWebhookSettings)
-	admin.PUT("/webhook/settings", a.adminSaveWebhookSettings)
 	admin.GET("/webhook/targets", a.adminWebhookTargets)
 	admin.PUT("/webhook/targets", a.adminSaveWebhookTargets)
 	admin.GET("/tasks", a.adminTasks)

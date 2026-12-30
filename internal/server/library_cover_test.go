@@ -212,9 +212,7 @@ func TestCollectionCoverFallsBackToLandscape(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "b.strm"), "http://media.test/b.mp4\n")
 	writeFile(t, filepath.Join(dir, "b.nfo"), "<movie><title>b</title><set><name>系列A</name></set></movie>\n")
 	writePNGImage(t, filepath.Join(dir, "landscape.png"), 640, 360)
-	if status, raw := doJSON(t, ts, "POST", "/api/admin/scan", token, ""); status != http.StatusOK {
-		t.Fatalf("rescan: %d %s", status, raw)
-	}
+	requireScan(t, ts, token)
 
 	_, paths, err := app.collectionCoverSources("系列A")
 	if err != nil {
@@ -278,9 +276,7 @@ func TestLibraryCoverAutoRunsAfterScan(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "d.strm"), "http://media.test/d.mp4\n")
 	writeFile(t, filepath.Join(dir, "d.nfo"), "<movie><title>d</title></movie>\n")
 	writePNGImage(t, filepath.Join(dir, "poster.png"), 300, 450)
-	if status, raw := doJSON(t, ts, "POST", "/api/admin/scan", token, ""); status != http.StatusOK {
-		t.Fatalf("scan: %d %s", status, raw)
-	}
+	requireScan(t, ts, token)
 	waitCollectionCoverTask(t, app)
 
 	covers, err := app.db.AppliedLibraryCovers()

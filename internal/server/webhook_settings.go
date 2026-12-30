@@ -2,57 +2,87 @@ package server
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"net/http"
-	"strings"
 
 	"emby-go/internal/config"
 	"emby-go/internal/store"
 	"emby-go/internal/webhook"
-	"github.com/gin-gonic/gin"
 )
 
-const settingWebhook = "webhook.config.v1"
+// R3：多目标 Webhook 的 v2 配置。settings 表仍是唯一持久层；v2 一旦存在就
+// 完全权威（包括 targets:[]），损坏时关闭投递而不是回落旧地址。
+const (
+	settingWebhookV1      = "webhook.config.v1"
+	settingWebhookV2      = "webhook.config.v2"
+	legacyWebhookTargetID = "wh_legacy"
+)
 
-type storedWebhookConfig struct {
-	Version int                  `json:"version"`
-	Config  config.WebhookConfig `json:"config"`
+type webhookTargetsConfig struct {
+	Version int              `json:"version"`
+	Targets []webhook.Target `json:"targets"`
 }
 
-func normalizeWebhookConfig(cfg config.WebhookConfig) config.WebhookConfig {
-	cfg.Events = append([]string(nil), cfg.Events...)
+func legacyWebhookTargetSpec(cfg config.WebhookConfig) webhook.Target {
+	// 旧空事件仍只代表删除事件，不能迁移成全事件。
 	if len(cfg.Events) == 0 {
 		cfg.Events = []string{webhook.ItemDeleted}
 	}
-	if cfg.Format == "" {
-		cfg.Format = "json"
+	return webhook.Target{
+		ID:             legacyWebhookTargetID,
+		Name:           "默认目标",
+		Enabled:        cfg.Enabled,
+		URL:            cfg.URL,
+		Events:         cfg.Events,
+		Format:         cfg.Format,
+		TimeoutSeconds: cfg.TimeoutSeconds,
+		AllowPrivate:   cfg.AllowPrivate,
 	}
-	if cfg.TimeoutSeconds == 0 {
-		cfg.TimeoutSeconds = 5
-	}
-	return cfg
 }
 
-// Database overrides are authoritative, including explicit disable/URL clear.
-// Corrupt or unreadable stored configuration must not reactivate YAML settings.
-func loadWebhookConfig(db *store.Store, fallback config.WebhookConfig) (config.WebhookConfig, error) {
+// loadWebhookTargets 读取运行配置：v2 权威；否则把 v1/YAML 封装为唯一
+// legacy 目标（仅内存适配，首次成功保存才写 v2）。
+func loadWebhookTargets(db *store.Store, fallback config.WebhookConfig) ([]webhook.Target, bool, error) {
 	values, err := db.Settings()
 	if err != nil {
-		return config.WebhookConfig{}, errors.New("webhook settings unavailable")
+		return nil, false, errors.New("webhook settings unavailable")
 	}
-	raw, exists := values[settingWebhook]
-	if !exists {
-		return normalizeWebhookConfig(fallback), nil
+	if raw, ok := values[settingWebhookV2]; ok {
+		var stored webhookTargetsConfig
+		dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&stored) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) || stored.Version != 2 ||
+			len(stored.Targets) > webhook.MaxTargets {
+			return nil, true, errors.New("webhook multi-target settings invalid")
+		}
+		seen := make(map[string]bool, len(stored.Targets))
+		for i := range stored.Targets {
+			spec, err := webhook.NormalizeTarget(stored.Targets[i])
+			if err != nil || seen[spec.ID] {
+				return nil, true, errors.New("webhook multi-target settings invalid")
+			}
+			seen[spec.ID] = true
+			stored.Targets[i] = spec
+		}
+		return stored.Targets, true, nil
 	}
-	var stored storedWebhookConfig
-	if json.Unmarshal([]byte(raw), &stored) != nil || stored.Version != 1 || stored.Config.Validate() != nil {
-		return config.WebhookConfig{}, errors.New("webhook settings invalid")
+	// v1 已存在时即使显式关闭或清空地址也不读 YAML；坏行不能复活备用地址。
+	if raw, ok := values[settingWebhookV1]; ok {
+		var stored struct {
+			Version int                  `json:"version"`
+			Config  config.WebhookConfig `json:"config"`
+		}
+		if json.Unmarshal([]byte(raw), &stored) != nil || stored.Version != 1 || stored.Config.Validate() != nil {
+			return nil, false, errors.New("webhook settings invalid")
+		}
+		fallback = stored.Config
 	}
-	return normalizeWebhookConfig(stored.Config), nil
+	spec, err := webhook.NormalizeTarget(legacyWebhookTargetSpec(fallback))
+	if err != nil {
+		return nil, false, errors.New("webhook settings invalid")
+	}
+	return []webhook.Target{spec}, false, nil
 }
 
 func (a *App) webhookSender() *webhook.Dispatcher {
@@ -70,139 +100,4 @@ func (a *App) closeWebhook() {
 	a.webhook = nil
 	a.webhookMu.Unlock()
 	old.Close()
-}
-
-func webhookConfigETag(cfg config.WebhookConfig) string {
-	raw, _ := json.Marshal(cfg)
-	return fmt.Sprintf("\"wh1-%x\"", sha256.Sum256(raw))
-}
-
-func webhookSettingsView(cfg config.WebhookConfig) gin.H {
-	return gin.H{"enabled": cfg.Enabled, "url_configured": cfg.URL != "", "events": cfg.Events,
-		"format": cfg.Format, "timeout_seconds": cfg.TimeoutSeconds, "allow_private": cfg.AllowPrivate,
-		"config_etag": webhookConfigETag(cfg)}
-}
-
-func (a *App) adminWebhookSettings(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	a.webhookMu.RLock()
-	cfg := a.webhookConfig
-	a.webhookMu.RUnlock()
-	a.webhookMu.RLock()
-	multi := a.webhookMulti
-	a.webhookMu.RUnlock()
-	view := webhookSettingsView(cfg)
-	view["multi_target"] = multi
-	c.Header("ETag", webhookConfigETag(cfg))
-	c.JSON(http.StatusOK, view)
-}
-
-type webhookSettingsRequest struct {
-	Enabled        *bool     `json:"enabled"`
-	URL            *string   `json:"url"`
-	ClearURL       bool      `json:"clear_url"`
-	Events         *[]string `json:"events"`
-	Format         *string   `json:"format"`
-	TimeoutSeconds *int      `json:"timeout_seconds"`
-	AllowPrivate   *bool     `json:"allow_private"`
-	ConfirmDelete  bool      `json:"confirm_delete"`
-}
-
-func webhookSettingsError(c *gin.Context, status int, code, message string) {
-	c.JSON(status, gin.H{"code": code, "error": message})
-}
-
-func (a *App) adminSaveWebhookSettings(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	if c.GetHeader("If-Match") == "" {
-		webhookSettingsError(c, 428, "WEBHOOK_PRECONDITION_REQUIRED", "请重新加载 Webhook 配置后保存")
-		return
-	}
-	a.webhookMu.RLock()
-	multiNow := a.webhookMulti
-	a.webhookMu.RUnlock()
-	if multiNow {
-		// 旧单目标写入在看到多目标配置后立即拒绝，避免解析/校验先改变状态码。
-		webhookSettingsError(c, http.StatusConflict, "WEBHOOK_MULTI_TARGET_CONFIG", "已启用多目标 Webhook；请使用新的目标配置接口")
-		return
-	}
-	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, 16385))
-	var req webhookSettingsRequest
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err != nil || len(raw) > 16384 || dec.Decode(&req) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) ||
-		req.Enabled == nil || req.Events == nil || req.Format == nil || req.TimeoutSeconds == nil || req.AllowPrivate == nil {
-		webhookSettingsError(c, 400, "WEBHOOK_INVALID_CONFIG", "Webhook 配置格式无效")
-		return
-	}
-	a.webhookUpdateMu.Lock()
-	defer a.webhookUpdateMu.Unlock()
-	if a.webhookClosed || a.rootCtx.Err() != nil {
-		webhookSettingsError(c, 503, "WEBHOOK_SETTINGS_UNAVAILABLE", "服务正在关闭，未保存配置")
-		return
-	}
-	a.webhookMu.RLock()
-	oldCfg := a.webhookConfig
-	multi := a.webhookMulti
-	a.webhookMu.RUnlock()
-	if multi {
-		// v2 已成为权威配置；旧单目标保存不得悄悄删掉其它地址。
-		webhookSettingsError(c, http.StatusConflict, "WEBHOOK_MULTI_TARGET_CONFIG", "已启用多目标 Webhook；请使用新的目标配置接口")
-		return
-	}
-	if c.GetHeader("If-Match") != webhookConfigETag(oldCfg) {
-		webhookSettingsError(c, 412, "WEBHOOK_CONFIG_CHANGED", "Webhook 配置已被修改；请重新加载后核对，不要覆盖旧配置")
-		return
-	}
-	cfg := config.WebhookConfig{Enabled: *req.Enabled, URL: oldCfg.URL, Events: append([]string(nil), (*req.Events)...),
-		Format: *req.Format, TimeoutSeconds: *req.TimeoutSeconds, AllowPrivate: *req.AllowPrivate}
-	if req.ClearURL {
-		cfg.URL = ""
-	}
-	if req.URL != nil && strings.TrimSpace(*req.URL) != "" {
-		if req.ClearURL {
-			webhookSettingsError(c, 400, "WEBHOOK_INVALID_CONFIG", "清除与替换接收地址不能同时选择")
-			return
-		}
-		cfg.URL = strings.TrimSpace(*req.URL)
-	}
-	if len(cfg.Events) == 0 || len(cfg.Events) > 13 || cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 30 ||
-		(cfg.Format != "json" && cfg.Format != "form") || len(cfg.URL) > 4096 || cfg.Validate() != nil {
-		webhookSettingsError(c, 400, "WEBHOOK_INVALID_CONFIG", "配置无效：检查事件、HTTP(S) 地址、内网许可、编码格式及 1–30 秒超时")
-		return
-	}
-	// Validate stored draft URLs too. Validation is offline and never sends a request.
-	if cfg.URL != "" {
-		probe := cfg
-		probe.Enabled = true
-		if probe.Validate() != nil {
-			webhookSettingsError(c, 400, "WEBHOOK_INVALID_CONFIG", "接收地址无效或需要显式允许内网地址")
-			return
-		}
-	}
-	for _, event := range cfg.Events {
-		if cfg.Enabled && event == webhook.ItemDeleted && !req.ConfirmDelete {
-			webhookSettingsError(c, 400, "WEBHOOK_DELETE_CONFIRMATION_REQUIRED", "启用删除通知需明确确认：SmartStrm 可能删除远端整个目录")
-			return
-		}
-	}
-	spec := legacyWebhookTargetSpec(cfg)
-	dispatcher, err := webhook.NewDispatcher([]webhook.Target{spec}, webhook.DefaultEventBudget)
-	if err != nil {
-		webhookSettingsError(c, 400, "WEBHOOK_INVALID_CONFIG", "Webhook 配置无效")
-		return
-	}
-	data, _ := json.Marshal(storedWebhookConfig{Version: 1, Config: cfg})
-	if err = a.db.SetSetting(settingWebhook, string(data)); err != nil {
-		dispatcher.Close()
-		webhookSettingsError(c, 500, "WEBHOOK_SETTINGS_UNAVAILABLE", "Webhook 配置保存失败，当前配置未变")
-		return
-	}
-	// Persist first, then atomically publish an immutable dispatcher/config
-	// pair. Already-started deliveries finish on their original snapshot.
-	a.publishWebhook(dispatcher, []webhook.Target{spec}, cfg, false)
-	view := webhookSettingsView(cfg)
-	view["multi_target"] = false
-	c.Header("ETag", webhookConfigETag(cfg))
-	c.JSON(http.StatusOK, view)
 }

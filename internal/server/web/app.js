@@ -29,7 +29,7 @@ const icon = name => {
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>'
   };
-  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
 };
 
 // 刮削写入的 NFO <title> 是「番号 标题」（见 internal/scraper/apply.go），
@@ -153,28 +153,17 @@ function skeletonPanel(lines = 4) {
     ${Array.from({ length: lines }, () => `<div class="skeleton" style="height:30px;margin-top:10px"></div>`).join('')}</div>`;
 }
 
-const META = {
-  overview: { title: '总览', crumb: 'Archive / Overview' },
-  libraries: { title: '媒体库', crumb: 'Archive / Libraries' },
-  items: { title: '媒体墙', crumb: 'Archive / Wall' },
-  settings: { title: '设置', crumb: 'Archive / Settings' },
-  firewall: { title: '防火墙', crumb: 'Archive / Firewall' },
-  logs: { title: '运行日志', crumb: 'Archive / Logs' },
-  scheduled: { title: '计划任务', crumb: 'Archive / Scheduled' },
-  tasks: { title: '任务中心', crumb: 'Archive / Tasks' },
-  scrape: { title: '媒体入库', crumb: 'Archive / Intake' },
-  translate: { title: '独立翻译', crumb: 'Archive / Translate' }
-};
-
 function setMeta(name) {
-  const meta = META[name] || { title: '管理后台', crumb: 'Archive' };
-  titleEl.textContent = meta.title;
-  crumbEl.textContent = meta.crumb;
-  document.querySelectorAll('.nav-item').forEach(btn => {
-    btn.classList.toggle('is-active', btn.dataset.page === name);
-    if (btn.dataset.page === name) btn.setAttribute('aria-current', 'page');
-    else btn.removeAttribute('aria-current');
-  });
+  for (const button of document.querySelectorAll('.nav-item')) {
+    const active = button.dataset.page === name;
+    button.classList.toggle('is-active', active);
+    if (active) {
+      button.setAttribute('aria-current', 'page');
+      titleEl.textContent = button.textContent.trim();
+      crumbEl.textContent = button.closest('.nav-group')?.getAttribute('aria-label') || '控制台';
+      document.title = `${titleEl.textContent} · Emby-go`;
+    } else button.removeAttribute('aria-current');
+  }
 }
 
 // 异步保存只刷新提交所属的导航，不能把用户拉回已经离开的页面。
@@ -205,7 +194,7 @@ function sessionsPanel(sessions) {
     const percent = total > 0 ? Math.min(100, Math.round(position / total * 100)) : 0;
     const poster = item.ImageTags?.Primary ? embyImageURL(item, 'Primary', 80) : '';
     const detail = [session.UserName || '未知用户', total ? `${percent}%` : '', position ? ticksToClock(position) : ''].filter(Boolean).join(' · ');
-    return `<li><button type="button" class="dash-session" data-session-item="${esc(item.Id || '')}">
+    return `<li><button type="button" class="dash-session" data-session-item="${esc(item.Id || '')}" data-live-id="${esc(session.Id)}">
       ${smallPoster(poster)}
       <span class="dash-session-body"><strong>${esc(title)}</strong><small>${esc(detail)}</small>${total ? `<span class="dash-session-progress"><i style="width:${percent}%"></i></span>` : ''}</span>
     </button></li>`;
@@ -216,12 +205,12 @@ function sessionsPanel(sessions) {
 // 首页保持只读（web_dashboard_test 明确禁止 pageOverview 出现写请求），停止入口留在
 // 计划任务页与任务中心，这里只给「查看」。
 function tasksPanel(tasks) {
-  if (!tasks.length) return '<p class="dash-note">当前没有运行中的任务。</p>';
+  if (!tasks.length) return '<p class="dash-note">当前没有运行或排队的任务。</p>';
   return `<ul class="dash-task-list">${tasks.map(item => {
     const label = TASK_TYPE_TEXT[item.type] || item.type || '未知任务';
     return `<li class="dash-task" data-task-id="${esc(item.id)}">
-      <span class="dash-task-body"><strong>${esc(label)}</strong><small>${esc(scheduledElapsed(item.started_at) || '刚启动')}</small></span>
-      <span class="dash-task-actions"><button type="button" class="btn btn-sm" data-task-open>查看</button></span>
+      <span class="dash-task-body"><strong>${esc(label)}</strong><small>${item.status === 'queued' ? '排队中' : esc(scheduledElapsed(item.started_at) || '刚启动')}</small></span>
+      <span class="dash-task-actions"><button type="button" class="btn btn-sm" data-task-open data-live-id="${esc(item.id)}" aria-label="查看${esc(label)}任务">查看</button></span>
     </li>`;
   }).join('')}</ul>`;
 }
@@ -284,7 +273,17 @@ async function pageOverview() {
   const activityBox = content.querySelector('#overview-activity');
   const activityDisclosure = content.querySelector('#overview-activity-disclosure');
   const activityMore = content.querySelector('#overview-activity-more');
-  let sessions = [], runningTasks = [];
+  let sessions = [];
+  // 轮询可能改变顺序，按会话或任务 ID 保留当前按钮焦点，不能按行号跳到另一项。
+  const updateLiveList = (box, html) => {
+    if (box.innerHTML === html) return;
+    const key = box.contains(document.activeElement) && document.activeElement.dataset.liveId;
+    box.innerHTML = html;
+    if (key) {
+      const match = [...box.querySelectorAll('[data-live-id]')].find(button => button.dataset.liveId === key);
+      (match || box.closest('[role="tabpanel"]')).focus({ preventScroll: true });
+    }
+  };
   const refresh = async (button, read) => {
     if (!current() || button.getAttribute('aria-disabled') === 'true') return;
     button.setAttribute('aria-disabled', 'true');
@@ -312,20 +311,21 @@ async function pageOverview() {
     if (!current()) return;
     try {
       const list = await embyRequest('/Sessions');
-      if (!current() || !Array.isArray(list)) return;
+      if (!current()) return;
+      if (!Array.isArray(list)) throw new Error('响应格式不正确');
       sessions = list;
-      sessionsBox.innerHTML = sessionsPanel(list);
-      if (sessionsCount) sessionsCount.textContent = `${list.length} 个会话`;
+      updateLiveList(sessionsBox, sessionsPanel(list));
+      sessionsCount.textContent = String(list.length);
     } catch (error) {
       if (!current()) return;
-      sessionsBox.innerHTML = `<p class="dash-note" role="status">播放会话读取失败：${esc(error.message || '请求失败')}</p>`;
-      if (sessionsCount) sessionsCount.textContent = '—';
+      updateLiveList(sessionsBox, `<p class="dash-note" role="status">播放会话读取失败：${esc(error.message || '请求失败')}</p>`);
+      sessionsCount.textContent = '—';
     }
   };
   sessionsBox.addEventListener('click', event => {
     const button = event.target.closest('[data-session-item]');
     if (!button || !current()) return;
-    const session = sessions.find(entry => String(entry.NowPlayingItem?.Id) === button.dataset.sessionItem);
+    const session = sessions.find(entry => entry.Id === button.dataset.liveId);
     if (session?.NowPlayingItem) openDetail(session.NowPlayingItem);
   });
   const readTasks = async () => {
@@ -333,14 +333,14 @@ async function pageOverview() {
     try {
       const data = await api('/tasks');
       if (!current()) return;
-      const items = Array.isArray(data.items) ? data.items : [];
-      runningTasks = items.filter(item => item.status === 'running' || item.status === 'queued');
-      tasksBox.innerHTML = tasksPanel(runningTasks);
-      if (tasksCount) tasksCount.textContent = runningTasks.length ? `${runningTasks.length} 个进行中` : '空闲';
+      if (!Array.isArray(data?.items)) throw new Error('响应格式不正确');
+      const runningTasks = data.items.filter(item => item.status === 'running' || item.status === 'queued');
+      updateLiveList(tasksBox, tasksPanel(runningTasks));
+      tasksCount.textContent = String(runningTasks.length);
     } catch (error) {
       if (!current()) return;
-      tasksBox.innerHTML = `<p class="dash-note" role="status">运行任务读取失败：${esc(error.message || '请求失败')}</p>`;
-      if (tasksCount) tasksCount.textContent = '—';
+      updateLiveList(tasksBox, `<p class="dash-note" role="status">运行任务读取失败：${esc(error.message || '请求失败')}</p>`);
+      tasksCount.textContent = '—';
     }
   };
   tasksBox.addEventListener('click', event => {
@@ -4231,14 +4231,13 @@ async function pageScheduled() {
             if (!current()) return;
             attempts++;
             try {
-              if (!current()) return;
               const latest = await api('/scheduled', { signal: controller.signal });
               if (!current()) return;
               const result = latest.items?.find(item => String(item.id) === String(id));
               if (result) {
                 applyScheduledState(result);
                 if (active(result)) {
-                  status.textContent = '执行请求已接受，列表将自动更新。';
+                  status.textContent = '执行请求已接受，不等于执行成功。列表将自动更新。';
                   stop();
                   startRunningWatch();
                   return;

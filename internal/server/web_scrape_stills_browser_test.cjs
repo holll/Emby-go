@@ -20,17 +20,23 @@ assert.ok(modalStart >= 0 && modalEnd > modalStart);
 const html = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>' +
   fs.readFileSync(path.join(web, 'style.css'), 'utf8') + '</style></head><body>' + index.slice(modalStart, modalEnd) + '</body></html>';
 const version = 'a'.repeat(64), nextVersion = 'b'.repeat(64);
+const poster = '/api/admin/scrape/image?kind=primary&provider=p&id=fixture';
 const candidates = [
   { provider: 'p', id: 'first', title: 'First candidate', update: false, position: 0 },
   { provider: 'p', id: 'second', title: 'Second candidate' }
 ];
 function detail(v = version, id = 'first') {
-  return { provider: 'p', id, title: 'Inspected candidate ' + id, summary: 'Preview only; nothing has been saved.', fields: [], images: [], overwrite: false,
+  return { provider: 'p', id, poster, title: 'Inspected candidate ' + id, summary: 'Preview only; nothing has been saved.', fields: [], images: [], overwrite: false,
     stills: [0, 1, 2].map(index => ({ index, preview: `/api/admin/scrape/image?kind=still&version=${v}&index=${index}` })) };
 }
 async function fixture(t, width) {
   const server = http.createServer((request, response) => {
     if (request.url === '/') { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(html); return; }
+    if (request.url === poster) {
+      response.setHeader('Content-Type', 'image/svg+xml');
+      response.end('<svg xmlns="http://www.w3.org/2000/svg" width="978" height="1468"><rect width="978" height="1468" fill="#274b63"/><circle cx="489" cy="734" r="280" fill="#9aaebb"/></svg>');
+      return;
+    }
     if (request.url.startsWith('/api/admin/scrape/image?')) {
       response.setHeader('Content-Type', 'image/svg+xml');
       response.end('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#274b63"/><text x="24" y="96" fill="white" font-size="24">Still preview fixture</text></svg>');
@@ -115,6 +121,25 @@ test('刮削预览按弹窗内容宽度排版，窄屏长文本不遮挡确认�
     assert.deepEqual(layout, { paired, fits: true, reachable: true }, `${viewport}px viewport / ${modal}px modal`);
   }
   assert.deepEqual(await sent(b), []);
+});
+
+test('刮削封面的宽高不跟随简介拉伸', { timeout: 30000 }, async t => {
+  if (!available(t)) return;
+  const b = await fixture(t, 1440);
+  await waitFor(b, 'document.querySelector(".scrape-detail-head img").naturalWidth === 978');
+  for (const width of [1440, 390, 320]) {
+    await b.call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 860 });
+    for (const lines of [1, 25]) {
+      const dimensions = await b.evaluate(`(() => {
+        const head = document.querySelector('.scrape-detail-head');
+        head.querySelector('.detail-plot').textContent = 'Long description fixture.\\n'.repeat(${lines});
+        const image = head.querySelector('img');
+        const { width, height } = image.getBoundingClientRect();
+        return { width, height, fits: image.getBoundingClientRect().right <= head.getBoundingClientRect().right };
+      })()`);
+      assert.deepEqual(dimensions, { width: 120, height: 180, fits: true }, `${width}px viewport / ${lines} lines`);
+    }
+  }
 });
 
 for (const width of [1440, 390]) {

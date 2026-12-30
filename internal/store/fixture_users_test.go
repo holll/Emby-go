@@ -19,9 +19,7 @@ func seedFixtureUser(t *testing.T, s *Store, name, password string, admin bool) 
 	return seedFixtureAccount(t, s, name, password, admin, false)
 }
 
-// Match InitializeAdministrator's id=1 and legacy-table write only where the
-// original fixture initialized an owner. Ordinary CreateUser fixtures must not
-// gain legacy state that was absent before the setup optimization.
+// Match InitializeAdministrator by reserving id=1 in users.
 func seedFixtureAdministrator(t *testing.T, s *Store, name, password string) User {
 	t.Helper()
 	return seedFixtureAccount(t, s, name, password, true, true)
@@ -49,12 +47,6 @@ func seedFixtureAccount(t *testing.T, s *Store, name, password string, admin, in
 			return err
 		}
 		id, err = result.LastInsertId()
-		if err != nil {
-			return err
-		}
-		if initialize {
-			_, err = tx.Exec("INSERT OR IGNORE INTO administrators(id,username,password_hash,created_at) VALUES(1,?,?,?)", name, hash.(string), now)
-		}
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -108,16 +100,8 @@ func TestFixtureUsersPreserveSetupStateAndIsolation(t *testing.T) {
 				if err := s.db.QueryRow("SELECT COUNT(*) FROM administrators").Scan(&count); err != nil {
 					t.Fatal(err)
 				}
-				wantLegacy := 0
-				if initialize {
-					wantLegacy = 1
-					var legacyName, legacyHash string
-					if err := s.db.QueryRow("SELECT username,password_hash FROM administrators WHERE id=1").Scan(&legacyName, &legacyHash); err != nil || legacyName != owner.Name || legacyHash != hash {
-						t.Fatalf("legacy name=%q hash_matches=%v err=%v", legacyName, legacyHash == hash, err)
-					}
-				}
-				if count != wantLegacy {
-					t.Fatalf("legacy rows=%d want=%d", count, wantLegacy)
+				if count != 0 {
+					t.Fatalf("unexpected legacy administrator rows=%d", count)
 				}
 			}
 			if err := stores[0].SaveAccessTokenForAuthenticatedUser("fixture-session", fixtureAuthenticatedUser(t, stores[0], 1, "fixture-password"), time.Now().Add(time.Hour)); err != nil {

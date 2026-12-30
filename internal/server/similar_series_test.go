@@ -25,7 +25,7 @@ func TestSimilarSeriesComesFirst(t *testing.T) {
 	}
 	seedOwner(t, app)
 	t.Cleanup(app.Close)
-	lib, err := app.db.AddLibrary("AV", "/tmp/similar-series")
+	lib, err := app.db.AddLibrary("AV", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestSimilarTierOrdering(t *testing.T) {
 	}
 	seedOwner(t, app)
 	t.Cleanup(app.Close)
-	lib, err := app.db.AddLibrary("AV", "/tmp/similar-tiers")
+	lib, err := app.db.AddLibrary("AV", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

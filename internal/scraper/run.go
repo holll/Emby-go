@@ -58,19 +58,17 @@ type RunOptions struct {
 	MovieIDs  []int64
 	Limit     int
 	Overwrite bool
-	// RefreshPerMovie 为真时每部写完立即单文件重扫（单条路径）；批量为假，由调用方按落盘结果刷新。
-	RefreshPerMovie bool
 	// OnProgress 每次处理完一部回调一次（可为 nil），同一轮先交付 OnProgress 再交付 OnItem，回调之间不并发。
 	OnProgress func(Progress)
 	// OnItem 每部处理完回调（可为 nil），收集失败原因与失效图片缓存；慢回调会背压交付，不得同步等待另一项或本轮结束。
 	OnItem func(ItemResult)
 }
 
-// Run 批量刮削：按 200 部游标分批取候选，跨批共享并发/熔断/进度。
+// Run 按受理时已应用上限的 total 游标分页，每批最多 200 部。扫描发现只用明确的 MovieIDs。
 //
 // 返回的 error 只表示「整批无法继续」（环境性故障/上下文取消）；
 // 单部的失败记在 ItemResult 里，不影响其余影片。
-func (s *Scraper) Run(ctx context.Context, opts RunOptions) (Progress, error) {
+func (s *Scraper) Run(ctx context.Context, total int, opts RunOptions) (Progress, error) {
 	if !s.cfg.Configured() {
 		return Progress{}, errors.New("未配置 MetaTube 地址或 token")
 	}
@@ -80,26 +78,10 @@ func (s *Scraper) Run(ctx context.Context, opts RunOptions) (Progress, error) {
 	if opts.MovieIDs != nil {
 		return s.runMovieIDs(ctx, opts)
 	}
-	total, err := s.store.CountMoviesForScrape(opts.LibraryID, opts.OnlyMissing)
-	if err != nil {
-		return Progress{}, err
-	}
-	if opts.Limit > 0 && opts.Limit < total {
-		total = opts.Limit
-	}
 	st := &runState{progress: Progress{Total: total}}
 	afterID := int64(0)
-	for {
-		want := scrapeBatchSize
-		if opts.Limit > 0 {
-			remaining := opts.Limit - st.snapshot().Done
-			if remaining <= 0 {
-				break
-			}
-			if remaining < want {
-				want = remaining
-			}
-		}
+	for remaining := total; remaining > 0; {
+		want := min(remaining, scrapeBatchSize)
 		movies, err := s.store.MoviesForScrapeBatch(opts.LibraryID, opts.OnlyMissing, afterID, want)
 		if err != nil {
 			return st.snapshot(), err
@@ -108,20 +90,13 @@ func (s *Scraper) Run(ctx context.Context, opts RunOptions) (Progress, error) {
 			break
 		}
 		s.runMoviesInto(ctx, movies, opts, st)
+		remaining -= len(movies)
 		afterID = movies[len(movies)-1].ID
 		if st.aborted.Load() || ctx.Err() != nil {
 			break
 		}
 	}
-	final := st.snapshot()
-	if st.aborted.Load() {
-		return final, errors.Join(ctx.Err(), fmt.Errorf("连续 %d 条刮削失败，疑似 MetaTube 不可达或 token 失效，任务已提前中止（已处理 %d/%d）",
-			MaxConsecutiveFailures, final.Done, final.Total))
-	}
-	if err := ctx.Err(); err != nil {
-		return final, err
-	}
-	return final, nil
+	return st.finish(ctx)
 }
 
 // runMovieIDs runs only explicit scan-committed candidates.
@@ -157,6 +132,10 @@ func (s *Scraper) runMovieIDs(ctx context.Context, opts RunOptions) (Progress, e
 			break
 		}
 	}
+	return st.finish(ctx)
+}
+
+func (st *runState) finish(ctx context.Context) (Progress, error) {
 	final := st.snapshot()
 	if st.aborted.Load() {
 		return final, errors.Join(ctx.Err(), fmt.Errorf("连续 %d 条刮削失败，疑似 MetaTube 不可达或 token 失效，任务已提前中止（已处理 %d/%d）",
@@ -305,7 +284,7 @@ func (s *Scraper) applyScrapeChoice(ctx context.Context, movie store.Movie, resu
 
 	applied, err := s.Apply(ctx, movie, info, ApplyOptions{
 		Provider: chosen.Provider, ID: chosen.ID, Position: position,
-		Overwrite: opts.Overwrite, Refresh: opts.RefreshPerMovie, CreateOnly: opts.MovieIDs != nil,
+		Overwrite: opts.Overwrite, CreateOnly: opts.MovieIDs != nil,
 	})
 	result.Images, result.NFOPath = applied.Images, applied.NFOPath
 	result.LibraryID, result.SourcePath = movie.LibraryID, movie.SourcePath

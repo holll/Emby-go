@@ -17,9 +17,14 @@ func TestReleasePipelinePublishesDeployables(t *testing.T) {
 	workflow := readText(t, filepath.Join(root, ".github", "workflows", "release.yml"))
 	install := readText(t, filepath.Join(root, "deploy", "install.sh"))
 
+	for _, script := range []string{"build.sh", "build.bat"} {
+		if !strings.Contains(readText(t, filepath.Join(root, script)), "go build -tags=nomsgpack") {
+			t.Errorf("%s must use the release nomsgpack tag", script)
+		}
+	}
 	for _, required := range []string{
 		"- 'v*'",
-		"go build",
+		"go build -tags=nomsgpack",
 		"-X main.version=${version}",
 		"-X main.commit=${commit}",
 		"-X main.buildTime=${build_time}",

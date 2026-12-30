@@ -293,7 +293,7 @@ async function mountWebhookSettings(host, apiRequest, isCurrent = () => host.isC
       }));
       render();
       find('#wh-confirm-delete').checked = false;
-      status(data.multi_target ? '多目标配置已加载。保存不会发送测试通知。' : '旧单目标配置已加载；首次保存后升级为多目标，旧单目标保存接口将停用。');
+      status(data.multi_target ? '多目标配置已加载。保存不会发送测试通知。' : '已加载原单目标配置。保存后将使用多目标格式，不会发送测试通知。');
     } catch {
       if (current()) status('通知目标加载失败，未覆盖当前输入；请重新加载。', true);
     } finally { if (current()) setBusy(false); }

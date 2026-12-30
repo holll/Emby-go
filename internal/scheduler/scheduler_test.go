@@ -69,6 +69,24 @@ func TestReloadSkipsInvalidExpression(t *testing.T) {
 	}
 }
 
+func TestInvalidParamsNeverRunAsAllLibraries(t *testing.T) {
+	st := newTestStore(t)
+	s := New(t.Context(), st, func(context.Context, Task) error {
+		t.Error("参数损坏的任务不应进入执行器")
+		return nil
+	})
+	defer s.Stop()
+	for _, params := range []string{`{"library_id":`, `null`, `[]`, `{} {}`} {
+		bad := mustCreate(t, st, store.ScheduledTask{Name: "坏参数", Type: "scrape", Cron: "@daily", Enabled: true, Params: params})
+		if err := s.Reload(); err != nil || !s.Next(bad.ID).IsZero() {
+			t.Fatalf("定时载入 %q: %v", params, err)
+		}
+		if err := s.RunNow(bad.ID); err == nil {
+			t.Errorf("立即执行未拒绝 %q", params)
+		}
+	}
+}
+
 // TestRunNowRecordsOutcome 验证三种结果都被写回任务行。
 func TestRunNowRecordsOutcome(t *testing.T) {
 	cases := []struct {
@@ -194,9 +212,9 @@ func TestSchedulerSkipsOverlappingFire(t *testing.T) {
 	})
 	defer s.Stop()
 	first := make(chan struct{})
-	go func() { s.fire(toTask(task)); close(first) }()
+	go func() { s.fire(Task{ID: task.ID}); close(first) }()
 	<-started
-	s.fire(toTask(task)) // 第二次必须被跳过
+	s.fire(Task{ID: task.ID}) // 第二次必须被跳过
 	if calls.Load() != 1 {
 		t.Fatalf("Runner 调用次数 = %d, want 1", calls.Load())
 	}
@@ -224,7 +242,7 @@ func TestRunNowRejectsWhileRunning(t *testing.T) {
 	})
 	defer s.Stop()
 	done := make(chan struct{})
-	go func() { s.fire(toTask(task)); close(done) }()
+	go func() { s.fire(Task{ID: task.ID}); close(done) }()
 	<-started
 	if err := s.RunNow(task.ID); !errors.Is(err, ErrBusy) {
 		t.Fatalf("RunNow err = %v, want ErrBusy", err)
@@ -252,7 +270,7 @@ func TestRunningReportsActiveTasks(t *testing.T) {
 		t.Fatalf("空闲时 Running() = %v, want empty", running)
 	}
 	done := make(chan struct{})
-	go func() { s.fire(toTask(task)); close(done) }()
+	go func() { s.fire(Task{ID: task.ID}); close(done) }()
 	<-started
 	running := s.Running()
 	if len(running) != 1 {
@@ -282,8 +300,8 @@ func TestSchedulerRunsDifferentTasksConcurrently(t *testing.T) {
 		return nil
 	})
 	defer s.Stop()
-	go s.fire(toTask(a))
-	go s.fire(toTask(b))
+	go s.fire(Task{ID: a.ID})
+	go s.fire(Task{ID: b.ID})
 	<-both
 	<-both
 	close(release)

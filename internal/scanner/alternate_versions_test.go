@@ -38,6 +38,32 @@ func scanIncremental(t *testing.T, s *store.Store, lib store.Library) Result {
 	return result
 }
 
+func TestBonusVersionName(t *testing.T) {
+	for _, tc := range []struct{ folder, stem, want string }{
+		{"START-175", "START-175V", "特典版"},
+		{"START-001", "START-001V", "特典版"},
+		{"STARS-175", "STARS-175V", "特典版"},
+		{"ABC-175", "ABC-175V", "特典版"},
+		{"abc-175", "abc-175V", "特典版"},
+		{"2ABC-175", "2ABC-175V", "特典版"},
+		{"START-175", "START-175-V", ""},
+		{"START-175", "START-175v", ""},
+		{"start-175", "START-175V", ""},
+		{"START-175", "START-251V", ""},
+		{"START-175", "START-175V-CD1", ""},
+		{"START-175A", "START-175AV", ""},
+		{"START-１７５", "START-１７５V", ""},
+		{"START-175V", "START-175VV", ""},
+		{"2026-175", "2026-175V", ""},
+		{"Others", "START-175V", ""},
+	} {
+		name, mark, ok := alternateVersionName(tc.stem, tc.folder)
+		if name != tc.want || mark != "" || ok != (tc.want != "") {
+			t.Errorf("%s/%s = (%q, %q, %t), want name %q and no mark", tc.folder, tc.stem, name, mark, ok, tc.want)
+		}
+	}
+}
+
 func TestSameDirectoryAlternateVersionsGrouping(t *testing.T) {
 	root := t.TempDir()
 	s := newStore(t, root)

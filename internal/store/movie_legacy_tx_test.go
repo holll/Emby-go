@@ -29,8 +29,8 @@ func TestIndexMovieMetadataAndActorsCleanFailedCommit(t *testing.T) {
 			if err := write(); err != nil {
 				t.Fatal(err)
 			}
-			if s.Version("g:version") != "2" || storedVersion(t, s, "g:version") != "2" || storedVersion(t, s, "lib:"+strconv.FormatInt(lib, 10)+":version") != "2" {
-				t.Fatal("legacy wrapper unexpectedly bumped versions")
+			if s.Version("g:version") != "3" || storedVersion(t, s, "g:version") != "3" || storedVersion(t, s, "lib:"+strconv.FormatInt(lib, 10)+":version") != "3" {
+				t.Fatal("expected one version for library creation and one per write")
 			}
 			before := indexSnapshot(t, s)
 			trigger := `AFTER UPDATE ON movies WHEN NEW.title='Fault'`

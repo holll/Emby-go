@@ -141,7 +141,7 @@ func TestIndexMoviePreservesIdentityPlaybackAndActorRules(t *testing.T) {
 	if err := s.db.QueryRow("SELECT COUNT(*) FROM movie_features WHERE movie_id=? AND ((kind='genre' AND value='NewGenre') OR (kind='actor' AND value='Actor'))", id).Scan(&currentFeatures); err != nil {
 		t.Fatal(err)
 	}
-	if oldFeatures != 0 || currentFeatures != 2 || s.Version("g:version") != "2" {
+	if oldFeatures != 0 || currentFeatures != 2 || s.Version("g:version") != "3" {
 		t.Fatalf("features=%d/%d version=%s", oldFeatures, currentFeatures, s.Version("g:version"))
 	}
 	if _, err := s.IndexMovie(m, 2, time.Unix(2, 0), nil); err != nil {
@@ -156,7 +156,7 @@ func TestIndexMoviePreservesIdentityPlaybackAndActorRules(t *testing.T) {
 func TestIndexMovieMoveVersionsBothLibraries(t *testing.T) {
 	s, lib := newFeatureStore(t)
 	s.waitFeaturesReady()
-	other, err := s.AddLibrary("Other", "/fixture/other")
+	other, err := s.AddLibrary("Other", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,8 @@ func TestIndexMovieMoveVersionsBothLibraries(t *testing.T) {
 	if err != nil || moved != id {
 		t.Fatalf("move=%d err=%v", moved, err)
 	}
-	if s.Version("g:version") != "2" || storedVersion(t, s, fmt.Sprintf("lib:%d:version", lib)) != "2" || storedVersion(t, s, fmt.Sprintf("lib:%d:version", other.ID)) != "1" {
+	// 两次建库、一次索引和一次跨库移动；移动要使两个库的缓存同时失效。
+	if s.Version("g:version") != "4" || storedVersion(t, s, fmt.Sprintf("lib:%d:version", lib)) != "3" || storedVersion(t, s, fmt.Sprintf("lib:%d:version", other.ID)) != "2" {
 		t.Fatal("move did not invalidate both libraries")
 	}
 }
@@ -268,7 +269,7 @@ func TestIndexMovieConcurrentWritersStayWhole(t *testing.T) {
 	if err := s.db.QueryRow("SELECT COUNT(*) FROM movie_features WHERE movie_id=? AND kind='actor' AND value=?", id, m.Title).Scan(&actorFeatures); err != nil {
 		t.Fatal(err)
 	}
-	if actorFeatures != 1 || s.Version("g:version") != strconv.Itoa(writers) {
+	if actorFeatures != 1 || s.Version("g:version") != strconv.Itoa(1+writers) {
 		t.Fatal("features/version disagree with final commit")
 	}
 }

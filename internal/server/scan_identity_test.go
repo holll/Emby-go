@@ -22,7 +22,7 @@ func TestScanProgressRunIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	if !a.beginScan(1, 42, scanner.ScanModeFull) {
+	if !a.beginScanFor(1, 42, scanner.ScanModeFull, 0) {
 		t.Fatal("beginScan rejected")
 	}
 	first := a.scanStatus
@@ -34,7 +34,7 @@ func TestScanProgressRunIdentity(t *testing.T) {
 	if done.Running || done.RunID != first.RunID || done.TaskID != 42 || done.FinishedAt == "" {
 		t.Fatalf("terminal state lost identity: %+v", done)
 	}
-	if !a.beginScan(1, 0, scanner.ScanModeFull) {
+	if !a.beginScanFor(1, 0, scanner.ScanModeFull, 0) {
 		t.Fatal("second beginScan rejected")
 	}
 	if a.scanStatus.RunID == first.RunID {

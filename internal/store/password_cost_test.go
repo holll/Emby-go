@@ -16,7 +16,7 @@ func TestProductionPasswordWorkFactor(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	check := func(id int64) string {
+	check := func(id int64) {
 		t.Helper()
 		var hash string
 		if err := db.db.QueryRow("SELECT password_hash FROM users WHERE id=?", id).Scan(&hash); err != nil {
@@ -26,15 +26,14 @@ func TestProductionPasswordWorkFactor(t *testing.T) {
 		if err != nil || cost != bcrypt.DefaultCost {
 			t.Fatalf("production password cost=%d, want %d: %v", cost, bcrypt.DefaultCost, err)
 		}
-		return hash
 	}
 	if err := db.InitializeAdministrator("owner", "owner-policy-password"); err != nil {
 		t.Fatal(err)
 	}
-	ownerHash := check(1)
-	var legacyHash string
-	if err := db.db.QueryRow("SELECT password_hash FROM administrators WHERE id=1").Scan(&legacyHash); err != nil || legacyHash != ownerHash {
-		t.Fatalf("legacy administrator password compatibility: %v", err)
+	check(1)
+	var legacyRows int
+	if err := db.db.QueryRow("SELECT COUNT(*) FROM administrators").Scan(&legacyRows); err != nil || legacyRows != 0 {
+		t.Fatalf("unexpected legacy administrator rows=%d err=%v", legacyRows, err)
 	}
 	proof := fixtureRequestProof(t, db, 1, "owner-policy-password")
 	user, err := db.AdminCreateUser(1, "created", "created-policy-password", false, nil, proof)

@@ -5,13 +5,21 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"io/fs"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 )
 
-//go:embed web/login.html web/index.html web/login.js web/app.js web/emby.js web/player.js web/navigation.js web/webhook-settings.js web/log-settings.js web/log-stream.js web/image-cache-settings.js web/collection-cover-settings.js web/dashboard.js web/dashboard.css web/artwork.js web/artwork.css web/sprites.js web/sprites.css web/security.js web/style.css web/task-runner.js web/favicon.ico web/vendor/artplayer.min.js
+// 只嵌入下列白名单；公开脚本和样式的路由、ETag 均从这里派生。
+//
+//go:embed web/login.html web/index.html web/favicon.ico
+//go:embed web/login.js web/app.js web/emby.js web/player.js
+//go:embed web/navigation.js web/webhook-settings.js web/log-settings.js web/log-stream.js
+//go:embed web/image-cache-settings.js web/collection-cover-settings.js web/dashboard.js web/dashboard.css
+//go:embed web/artwork.js web/artwork.css web/sprites.js web/sprites.css
+//go:embed web/security.js web/style.css web/task-runner.js web/vendor/artplayer.min.js
 var webFiles embed.FS
 
 // assetETags 嵌入静态资源的内容 ETag。文件在构建期固化，启动算一次即可。
@@ -21,19 +29,22 @@ var webFiles embed.FS
 var assetETags = buildAssetETags()
 
 func buildAssetETags() map[string]string {
-	names := []string{
-		"web/login.js", "web/app.js", "web/emby.js", "web/player.js", "web/navigation.js", "web/webhook-settings.js", "web/log-settings.js", "web/log-stream.js", "web/image-cache-settings.js", "web/collection-cover-settings.js", "web/dashboard.js", "web/dashboard.css", "web/artwork.js", "web/artwork.css", "web/sprites.js", "web/sprites.css", "web/security.js", "web/style.css", "web/task-runner.js",
-		"web/vendor/artplayer.min.js", "web/favicon.ico",
-	}
-	tags := make(map[string]string, len(names))
-	for _, name := range names {
+	tags := make(map[string]string)
+	fs.WalkDir(webFiles, "web", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || !(strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".css") || name == "web/favicon.ico") {
+			return nil
+		}
 		data, err := webFiles.ReadFile(name)
 		if err != nil {
-			continue
+			return err
 		}
 		sum := sha256.Sum256(data)
 		tags[name] = hex.EncodeToString(sum[:16])
-	}
+		return nil
+	})
 	return tags
 }
 
@@ -85,23 +96,20 @@ func (a *App) dashboard(c *gin.Context) {
 }
 
 func (a *App) webAsset(c *gin.Context) {
-	name := "web/" + strings.TrimPrefix(c.Request.URL.Path, "/web/")
-	data, err := webFiles.ReadFile(name)
-	if err != nil {
-		c.Status(http.StatusNotFound)
-		return
-	}
+	name := strings.TrimPrefix(c.FullPath(), "/")
 	// no-cache 不是「不缓存」，而是「每次都要校验」：命中 ETag 直接 304，
 	// 既保证升级即时生效，又不重复传输正文。
 	if etagHit(c, name, "no-cache") {
 		c.Status(http.StatusNotModified)
 		return
 	}
-	contentType := "text/plain; charset=utf-8"
-	if len(name) >= 3 && name[len(name)-3:] == ".js" {
-		contentType = "application/javascript; charset=utf-8"
+	data, err := webFiles.ReadFile(name)
+	if err != nil {
+		c.Status(http.StatusNotFound)
+		return
 	}
-	if len(name) >= 4 && name[len(name)-4:] == ".css" {
+	contentType := "application/javascript; charset=utf-8"
+	if strings.HasSuffix(name, ".css") {
 		contentType = "text/css; charset=utf-8"
 	}
 	c.Data(http.StatusOK, contentType, data)

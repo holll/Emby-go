@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -95,7 +96,10 @@ func (a *App) adminLogsStream(c *gin.Context) {
 				return
 			}
 			after = page.Cursor
-			first = false
+			if first {
+				slog.Info("日志流已连接", "route", c.FullPath(), "kind", kind)
+				first = false
+			}
 		}
 		// Drain bounded catch-up batches without waiting a second between them.
 		if !page.HasMore {

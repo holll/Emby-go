@@ -78,9 +78,7 @@ func newProbeTestApp(t *testing.T, root string) (*App, *httptest.Server, string)
 	if resp, body := post("/api/admin/libraries", libBody, token); resp.StatusCode != http.StatusOK {
 		t.Fatalf("建库: %d %s", resp.StatusCode, body)
 	}
-	if resp, body := post("/api/admin/scan", "", token); resp.StatusCode != http.StatusOK {
-		t.Fatalf("扫描: %d %s", resp.StatusCode, body)
-	}
+	requireScan(t, ts, token)
 	return app, ts, token
 }
 

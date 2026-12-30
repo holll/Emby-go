@@ -82,7 +82,7 @@ func TestMovieConcurrentProgressDeliveryIsOrdered(t *testing.T) {
 	var resultErr error
 	go func() {
 		defer close(finished)
-		progress, resultErr = s.Run(ctx, RunOptions{
+		progress, resultErr = s.Run(ctx, 16, RunOptions{
 			OnProgress: func(p Progress) {
 				enter()
 				defer active.Add(-1)
@@ -189,7 +189,7 @@ func TestMovieBreakerThresholdResetAndCancellationIdentity(t *testing.T) {
 			defer cancel()
 			var last Progress
 			var items []ItemResult
-			p, err := s.Run(ctx, RunOptions{
+			p, err := s.Run(ctx, total, RunOptions{
 				OnProgress: func(p Progress) { last = p },
 				OnItem: func(item ItemResult) {
 					items = append(items, item)

@@ -103,15 +103,7 @@ func TestCoreAPI(t *testing.T) {
 	}
 	r.Body.Close()
 
-	req, _ = http.NewRequest("POST", ts.URL+"/api/admin/scan", nil)
-	req.Header.Set("X-Emby-Token", token)
-	r, _ = http.DefaultClient.Do(req)
-	if r.StatusCode != 200 {
-		body, _ := io.ReadAll(r.Body)
-		r.Body.Close()
-		t.Fatalf("scan: %d body=%s", r.StatusCode, body)
-	}
-	r.Body.Close()
+	requireScan(t, ts, token)
 	req, _ = http.NewRequest("GET", ts.URL+"/Items?UserId=1&Limit=10&SortBy=IsFavoriteOrLiked%2CRandom", nil)
 	req.Header.Set("X-Emby-Token", token)
 	r, _ = http.DefaultClient.Do(req)
@@ -724,10 +716,7 @@ func TestMultiPartScan(t *testing.T) {
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("library: %d", r.StatusCode)
 	}
-	r, _ = authReq("POST", "/api/admin/scan", "")
-	if r.StatusCode != http.StatusOK {
-		t.Fatalf("scan: %d", r.StatusCode)
-	}
+	requireScan(t, ts, token)
 
 	// CD1/CD2 只产生一部可见影片，且带 PartCount=2。
 	itemsResp, items := authReq("GET", "/Users/1/Items?Limit=50", "")
@@ -946,12 +935,13 @@ func TestAPIKeysAndScanProgress(t *testing.T) {
 	if resp, _ := call("POST", "/api/admin/libraries", token, `{"Name":"AV","Path":"`+strings.ReplaceAll(root, `\`, `\\`)+`"}`); resp.StatusCode != http.StatusOK {
 		t.Fatalf("add library for scan: %d", resp.StatusCode)
 	}
-	if resp, scan := call("POST", "/api/admin/scan", token, ""); resp.StatusCode != http.StatusOK ||
-		scan["success"].(float64) != 1 || scan["skipped"].(float64) != 1 || scan["pending"].(float64) != 0 {
-		t.Fatalf("scan result: status=%d body=%v", resp.StatusCode, scan)
+	scan := requireScan(t, ts, token)
+	if r := scan.Result; r.Success != 1 || r.Skipped != 1 || r.Pending == nil || *r.Pending != 0 {
+		t.Fatalf("scan result: %+v", r)
 	}
 	// total 是本次遍历到的分组数（含被跳过的 ed2k 文件所在的组），done==total 且带结束时间。
-	if _, progress = call("GET", "/api/admin/scan/progress", token, ""); progress["running"].(bool) ||
+	if resp, progress = call("GET", "/api/admin/scan/progress", token, ""); resp.StatusCode != http.StatusOK || progress["running"].(bool) ||
+		progress["task_id"] != float64(scan.TaskID) ||
 		progress["total"].(float64) != 2 || progress["done"].(float64) != 2 || progress["finished_at"] == "" ||
 		progress["skipped"].(float64) != 1 {
 		t.Fatalf("final scan progress: %v", progress)
@@ -1020,11 +1010,7 @@ func TestStreamDirectRedirect(t *testing.T) {
 	if resp, e := http.DefaultClient.Do(libReq); e != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("add library: %v", e)
 	}
-	scanReq, _ := http.NewRequest("POST", ts.URL+"/api/admin/scan", nil)
-	scanReq.Header.Set("X-Emby-Token", token)
-	if resp, e := http.DefaultClient.Do(scanReq); e != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("scan: %v", e)
-	}
+	requireScan(t, ts, token)
 
 	// /Videos/1/stream 302 直拉上游
 	resp := noFollow("GET", "/Videos/1/stream", token)

@@ -106,7 +106,7 @@ func updateScraped(path string, f ScrapeFields, previous, current []string, merg
 	}
 	text := string(raw)
 	if !missing {
-		if _, err := findClosingMovie(text); err != nil {
+		if _, _, err := movieElements(text, nil); err != nil {
 			return nil, false, err
 		}
 	}
@@ -217,10 +217,14 @@ func updateScraped(path string, f ScrapeFields, previous, current []string, merg
 // lockedTags 将 Emby canonical 字段锁映射到可更新的 movie 直系标签。
 // 未识别的锁不影响其它字段，且自动更新永不改写锁原文。
 func lockedTags(text string, manual bool) map[string]bool {
-	out := make(map[string]bool)
 	if manual {
-		return out
+		return nil
 	}
+	return lockedFieldTags(ScrapedTagValue(text, "lockedfields"), ScrapedTagValue(text, "lockdata"))
+}
+
+func lockedFieldTags(fields, lockData string) map[string]bool {
+	out := make(map[string]bool)
 	mapping := map[string][]string{
 		"Name": {"title"}, "Number": {"num"}, "OriginalTitle": {"originaltitle"},
 		"Overview": {"plot"}, "ProductionYear": {"year"}, "Genres": {"genre"},
@@ -230,8 +234,8 @@ func lockedTags(text string, manual bool) map[string]bool {
 		"People": {"actor", "director"}, "Runtime": {"runtime"},
 		"Collections": {"set"}, "ProviderIds": {"uniqueid"}, "Taglines": {"tagline"},
 	}
-	all := strings.EqualFold(ScrapedTagValue(text, "lockdata"), "true")
-	for name := range strings.SplitSeq(ScrapedTagValue(text, "lockedfields"), "|") {
+	all := strings.EqualFold(lockData, "true")
+	for name := range strings.SplitSeq(fields, "|") {
 		for field, tags := range mapping {
 			if strings.EqualFold(strings.TrimSpace(name), field) {
 				for _, tag := range tags {
@@ -349,12 +353,21 @@ type directElement struct {
 	attrs      []xml.Attr
 }
 
-func directElements(text string) ([]directElement, int, xml.Name, error) {
+// 只为指定的无命名空间直系字段提取首值和全部原文块。与解码为 string 相同，
+// 只拼接该层字符数据，跳过嵌套元素的内容；首个空元素也是有效首值。
+type scalarField struct {
+	value  string
+	blocks []string
+}
+
+func directElements(text string, fields map[string]*scalarField) ([]directElement, int, xml.Name, error) {
 	decoder := xml.NewDecoder(strings.NewReader(text))
 	depth, closing := 0, -1
 	var root xml.Name
 	var elements []directElement
 	var current directElement
+	var field *scalarField
+	var value strings.Builder
 	for {
 		start := int(decoder.InputOffset())
 		token, err := decoder.Token()
@@ -374,13 +387,28 @@ func directElements(text string) ([]directElement, int, xml.Name, error) {
 			}
 			if depth == 1 {
 				current = directElement{start: start, name: token.Name, attrs: token.Attr}
+				if token.Name.Space == "" {
+					field = fields[token.Name.Local]
+				}
 			}
 			depth++
+		case xml.CharData:
+			if depth == 2 && field != nil && len(field.blocks) == 0 {
+				value.Write(token)
+			}
 		case xml.EndElement:
 			depth--
 			if depth == 1 {
 				current.end = int(decoder.InputOffset())
 				elements = append(elements, current)
+				if field != nil {
+					if len(field.blocks) == 0 {
+						field.value = strings.TrimSpace(value.String())
+						value.Reset()
+					}
+					field.blocks = append(field.blocks, strings.Clone(text[current.start:current.end]))
+					field = nil
+				}
 			}
 			if depth == 0 {
 				closing = start
@@ -394,7 +422,7 @@ func directElements(text string) ([]directElement, int, xml.Name, error) {
 }
 
 func elementsNamed(text, tag string) []directElement {
-	elements, _, _, err := directElements(text)
+	elements, _, _, err := directElements(text, nil)
 	if err != nil {
 		return nil
 	}
@@ -407,16 +435,16 @@ func elementsNamed(text, tag string) []directElement {
 	return out
 }
 
-// findClosingMovie 同时验证全文 XML，避免将注释中的 </movie> 误认成根闭合标签。
-func findClosingMovie(text string) (int, error) {
-	_, closing, root, err := directElements(text)
+// movieElements 同时验证全文 XML，避免将注释中的 </movie> 误认成根闭合标签。
+func movieElements(text string, fields map[string]*scalarField) ([]directElement, int, error) {
+	elements, closing, root, err := directElements(text, fields)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
 	if root.Space != "" || root.Local != "movie" || !strings.HasPrefix(text[closing:], "</movie") {
-		return 0, errors.New("nfo: 未找到 </movie>，拒绝改写")
+		return nil, 0, errors.New("nfo: 未找到 </movie>，拒绝改写")
 	}
-	return closing, nil
+	return elements, closing, nil
 }
 
 // childIndent 取原文顶层子标签的缩进，新插入的标签沿用同一风格（默认 2 空格）。
@@ -494,18 +522,23 @@ func replaceBlocks(text, tag string, rendered []string, indent string) string {
 
 // insertBeforeClosingMovie 把内容插到 </movie> 之前（内容自带缩进）。
 func insertBeforeClosingMovie(text, content, indent string) string {
-	if _, err := findClosingMovie(text); err != nil {
+	_, closing, err := movieElements(text, nil)
+	if err != nil {
 		return text
 	}
-	return insertBeforeTag(text, "</movie>", content)
+	return insertAtClosing(text, closing, content)
 }
 
 // insertBeforeTag 把内容插到指定闭合标签所在行的行首之前，避免新块被塞在闭合标签的缩进之后。
 func insertBeforeTag(text, closing, content string) string {
-	_, index, root, err := directElements(text)
+	_, index, root, err := directElements(text, nil)
 	if err != nil || closing != "</"+root.Local+">" {
 		return text
 	}
+	return insertAtClosing(text, index, content)
+}
+
+func insertAtClosing(text string, index int, content string) string {
 	insertAt := strings.LastIndexByte(text[:index], '\n') + 1
 	if strings.TrimSpace(text[insertAt:index]) != "" {
 		// 闭合标签与其它内容同行，只能就地插入。

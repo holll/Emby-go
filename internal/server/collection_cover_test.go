@@ -68,9 +68,7 @@ func collectionCoverFixture(t *testing.T, posters map[string]bool) (*App, *httpt
 	if status, raw := doJSON(t, ts, "POST", "/api/admin/libraries", token, libBody); status != http.StatusOK {
 		t.Fatalf("add library: %d %s", status, raw)
 	}
-	if status, raw := doJSON(t, ts, "POST", "/api/admin/scan", token, ""); status != http.StatusOK {
-		t.Fatalf("scan: %d %s", status, raw)
-	}
+	requireScan(t, ts, token)
 	return app, ts, token
 }
 
@@ -372,9 +370,7 @@ func TestCollectionCoverSkipsMissingPosters(t *testing.T) {
 	root := filepath.Dir(app.cfg.DBPath)
 	writeFile(t, filepath.Join(root, "a.png"), "not an image")
 	writeFile(t, filepath.Join(root, "b.png"), "not an image")
-	if status, raw := doJSON(t, ts, "POST", "/api/admin/scan", token, ""); status != http.StatusOK {
-		t.Fatalf("rescan: %d %s", status, raw)
-	}
+	requireScan(t, ts, token)
 	if status, raw := doJSON(t, ts, "POST", "/api/admin/collection-cover/run", token, `{"collections":["系列A"],"apply":true}`); status != http.StatusAccepted {
 		t.Fatalf("run corrupt: %d %s", status, raw)
 	}

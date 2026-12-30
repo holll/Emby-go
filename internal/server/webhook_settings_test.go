@@ -15,35 +15,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func webhookSettingsCall(a *App, method, token, etag, body string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, "/api/admin/webhook/settings", strings.NewReader(body))
-	r.Header.Set("X-Emby-Token", token)
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("If-Match", etag)
-	w := httptest.NewRecorder()
-	a.Handler().ServeHTTP(w, r)
-	return w
-}
-func webhookSettingsTag(t *testing.T, a *App) string {
-	t.Helper()
-	w := webhookSettingsCall(a, "GET", "fixture-admin-delete", "", "")
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	var view struct {
-		ConfigETag string `json:"config_etag"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.ConfigETag == "" {
-		t.Fatal(w.Body.String(), err)
-	}
-	return view.ConfigETag
-}
-func webhookSettingsBody(url string, enabled bool, events ...string) string {
-	raw, _ := json.Marshal(map[string]any{"enabled": enabled, "url": url, "events": events, "format": "json", "timeout_seconds": 1, "allow_private": true, "confirm_delete": false})
-	return string(raw)
+func webhookTargetBody(url, event string) string {
+	return fmt.Sprintf(`{"targets":[{"id":%q,"name":"fixture","enabled":true,"url":%q,"events":[%q],"format":"json","timeout_seconds":1,"allow_private":true}]}`, legacyWebhookTargetID, url, event)
 }
 
-func TestWebhookSettingsAuthorizationPersistenceAndImmediateDelivery(t *testing.T) {
+func TestWebhookTargetsPersistenceAndImmediateDelivery(t *testing.T) {
 	f := newAdminDeleteFixture(t)
 	var mu sync.Mutex
 	var received []string
@@ -59,39 +35,9 @@ func TestWebhookSettingsAuthorizationPersistenceAndImmediateDelivery(t *testing.
 	}))
 	defer receiver.Close()
 	secretURL := receiver.URL + "/webhook/secret-url-canary?key=query-canary"
-	user, err := createFixtureUser(t, f.a, "ordinary", "test-password", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = saveFixtureSession(t, f.a, "ordinary-token", user.ID, time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	for _, method := range []string{"GET", "PUT"} {
-		for token, want := range map[string]int{"": 401, "ordinary-token": 403} {
-			w := webhookSettingsCall(f.a, method, token, "bad", webhookSettingsBody(secretURL, true, "item.rate"))
-			if w.Code != want {
-				t.Fatalf("%s %d %s", method, w.Code, w.Body.String())
-			}
-		}
-	}
-	tag := webhookSettingsTag(t, f.a)
-	if w := webhookSettingsCall(f.a, "PUT", "fixture-admin-delete", "", webhookSettingsBody(secretURL, true, "item.rate")); w.Code != 428 {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	w := webhookSettingsCall(f.a, "PUT", "fixture-admin-delete", tag, webhookSettingsBody(secretURL, true, "item.rate"))
-	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	for _, value := range []string{secretURL, "secret-url-canary", "query-canary"} {
-		if strings.Contains(w.Body.String(), value) {
-			t.Fatal("secret echoed", w.Body.String())
-		}
-	}
-	tag = webhookSettingsTag(t, f.a)
-	w = webhookSettingsCall(f.a, "GET", "fixture-admin-delete", "", "")
-	if !strings.Contains(w.Body.String(), `"url_configured":true`) || strings.Contains(w.Body.String(), "secret-url-canary") {
-		t.Fatal(w.Body.String())
-	}
+	const token = "fixture-admin-delete"
+	initial := decodeWebhookTargets(t, webhookTargetsRequest(f.a, "GET", token, "", ""))
+	saved := decodeWebhookTargets(t, webhookTargetsRequest(f.a, "PUT", token, initial.ETag, webhookTargetBody(secretURL, "item.rate")))
 	call := func(a *App) {
 		t.Helper()
 		r := httptest.NewRequest("POST", fmt.Sprintf("/Users/1/FavoriteItems/%d", f.victim), nil)
@@ -104,10 +50,7 @@ func TestWebhookSettingsAuthorizationPersistenceAndImmediateDelivery(t *testing.
 	}
 	call(f.a)
 	// Empty URL preserves the secret rather than replacing it with a UI mask.
-	w = webhookSettingsCall(f.a, "PUT", "fixture-admin-delete", tag, webhookSettingsBody("", true, "item.rate"))
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	decodeWebhookTargets(t, webhookTargetsRequest(f.a, "PUT", token, saved.ETag, webhookTargetBody("", "item.rate")))
 	f.a.Close()
 	reopened, err := newApp(f.a.cfg, cache.NewMemory(32))
 	if err != nil {
@@ -116,20 +59,6 @@ func TestWebhookSettingsAuthorizationPersistenceAndImmediateDelivery(t *testing.
 	defer reopened.Close()
 	reopened.startupWG.Wait()
 	call(reopened)
-	tag = webhookSettingsTag(t, reopened)
-	w = webhookSettingsCall(reopened, "PUT", "fixture-admin-delete", tag, `{"enabled":false,"clear_url":true,"events":["item.rate"],"format":"form","timeout_seconds":2,"allow_private":false}`)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"url_configured":false`) {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	reopened.Close()
-	again, err := newApp(f.a.cfg, cache.NewMemory(32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer again.Close()
-	if again.webhookSender().Subscribed("item.rate") || again.webhookConfig.URL != "" {
-		t.Fatal("cleared config resurrected")
-	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(received) != 2 {
@@ -137,10 +66,12 @@ func TestWebhookSettingsAuthorizationPersistenceAndImmediateDelivery(t *testing.
 	}
 }
 
-func TestWebhookSettingsInvalidConflictAndFailedSavePreserveActiveConfig(t *testing.T) {
+func TestWebhookTargetsInvalidConflictAndFailedSavePreserveActiveConfig(t *testing.T) {
 	f := newAdminDeleteFixture(t)
-	tag := webhookSettingsTag(t, f.a)
-	valid := webhookSettingsBody("https://receiver.example/secret-config-canary", true, "item.updated")
+	const token = "fixture-admin-delete"
+	currentTag := func() string { return decodeWebhookTargets(t, webhookTargetsRequest(f.a, "GET", token, "", "")).ETag }
+	tag := currentTag()
+	valid := webhookTargetBody("https://receiver.example/secret-config-canary", "item.updated")
 	for _, body := range []string{
 		`{}`, `null`, valid + ` {}`,
 		strings.Replace(valid, `"item.updated"`, `"unknown"`, 1),
@@ -149,26 +80,27 @@ func TestWebhookSettingsInvalidConflictAndFailedSavePreserveActiveConfig(t *test
 		strings.Replace(valid, `"format":"json"`, `"format":"bogus"`, 1),
 		strings.Replace(valid, `"url":"https://receiver.example/secret-config-canary"`, `"url":"file:///secret-config-canary"`, 1),
 		strings.Replace(valid, `"events":["item.updated"]`, `"events":[]`, 1),
-		strings.Replace(valid, `"allow_private":true`, `"allow_private":false`, 1) + `x`,
-		strings.Replace(valid, `"enabled":true`, `"enabled":null`, 1),
+		`{"targets":[{"name":"local","enabled":true,"url":"http://127.0.0.1/secret-config-canary","events":["item.updated"],"allow_private":false}]}`,
+		strings.Replace(valid, `"enabled":true`, `"enabled":"true"`, 1),
+		strings.Replace(valid, `"enabled":true`, `"unknown":true`, 1),
 	} {
-		w := webhookSettingsCall(f.a, "PUT", "fixture-admin-delete", tag, body)
+		w := webhookTargetsRequest(f.a, "PUT", token, tag, body)
 		if w.Code != 400 || strings.Contains(w.Body.String(), "secret-config-canary") {
 			t.Fatalf("body=%s status=%d response=%s", body, w.Code, w.Body.String())
 		}
-		if got := webhookSettingsTag(t, f.a); got != tag {
+		if got := currentTag(); got != tag {
 			t.Fatal("invalid config changed current")
 		}
 	}
-	if _, err := f.db.Exec(`CREATE TRIGGER reject_webhook BEFORE INSERT ON settings WHEN NEW.key='webhook.config.v1' BEGIN SELECT RAISE(ABORT,'private-sql-canary'); END`); err != nil {
+	if _, err := f.db.Exec(`CREATE TRIGGER reject_webhook BEFORE INSERT ON settings WHEN NEW.key='webhook.config.v2' BEGIN SELECT RAISE(ABORT,'private-sql-canary'); END`); err != nil {
 		t.Fatal(err)
 	}
 	old := f.a.webhookSender()
-	w := webhookSettingsCall(f.a, "PUT", "fixture-admin-delete", tag, valid)
-	if w.Code != 500 || strings.Contains(w.Body.String(), "private-sql-canary") || f.a.webhookSender() != old || webhookSettingsTag(t, f.a) != tag {
+	w := webhookTargetsRequest(f.a, "PUT", token, tag, valid)
+	if w.Code != 500 || strings.Contains(w.Body.String(), "private-sql-canary") || f.a.webhookSender() != old || currentTag() != tag {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	raw, err := f.a.db.Setting(settingWebhook)
+	raw, err := f.a.db.Setting(settingWebhookV2)
 	if err != nil || raw != "" {
 		t.Fatal(raw, err)
 	}
@@ -181,7 +113,7 @@ func TestWebhookSettingsInvalidConflictAndFailedSavePreserveActiveConfig(t *test
 	for _, event := range []string{"item.rate", "item.updated"} {
 		go func(event string) {
 			<-start
-			statuses <- webhookSettingsCall(f.a, "PUT", "fixture-admin-delete", tag, webhookSettingsBody("https://receiver.example/secret-config-canary", true, event)).Code
+			statuses <- webhookTargetsRequest(f.a, "PUT", token, tag, webhookTargetBody("https://receiver.example/secret-config-canary", event)).Code
 		}(event)
 	}
 	close(start)
@@ -189,7 +121,7 @@ func TestWebhookSettingsInvalidConflictAndFailedSavePreserveActiveConfig(t *test
 	if !((a == 200 && b == 412) || (a == 412 && b == 200)) {
 		t.Fatal(a, b)
 	}
-	if _, err = f.db.Exec(`UPDATE settings SET value='corrupt-secret-canary' WHERE key=?`, settingWebhook); err != nil {
+	if _, err = f.db.Exec(`UPDATE settings SET value='corrupt-secret-canary' WHERE key=?`, settingWebhookV2); err != nil {
 		t.Fatal(err)
 	}
 	f.a.Close()
@@ -203,7 +135,7 @@ func TestWebhookSettingsInvalidConflictAndFailedSavePreserveActiveConfig(t *test
 	}
 }
 
-func TestWebhookSettingsSwapDoesNotWaitForInFlightDelivery(t *testing.T) {
+func TestWebhookTargetsSwapDoesNotWaitForInFlightDelivery(t *testing.T) {
 	f := newAdminDeleteFixture(t)
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -214,12 +146,9 @@ func TestWebhookSettingsSwapDoesNotWaitForInFlightDelivery(t *testing.T) {
 	nextCount := make(chan struct{}, 1)
 	newReceiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { nextCount <- struct{}{}; w.Write([]byte("ok")) }))
 	defer newReceiver.Close()
-	save := func(url string) *httptest.ResponseRecorder {
-		return webhookSettingsCall(f.a, "PUT", "fixture-admin-delete", webhookSettingsTag(t, f.a), webhookSettingsBody(url, true, "item.rate"))
-	}
-	if w := save(oldReceiver.URL); w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	const token = "fixture-admin-delete"
+	initial := decodeWebhookTargets(t, webhookTargetsRequest(f.a, "GET", token, "", ""))
+	old := decodeWebhookTargets(t, webhookTargetsRequest(f.a, "PUT", token, initial.ETag, webhookTargetBody(oldReceiver.URL, "item.rate")))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -232,7 +161,9 @@ func TestWebhookSettingsSwapDoesNotWaitForInFlightDelivery(t *testing.T) {
 		t.Fatal("old receiver not entered")
 	}
 	saved := make(chan *httptest.ResponseRecorder, 1)
-	go func() { saved <- save(newReceiver.URL) }()
+	go func() {
+		saved <- webhookTargetsRequest(f.a, "PUT", token, old.ETag, webhookTargetBody(newReceiver.URL, "item.rate"))
+	}()
 	select {
 	case w := <-saved:
 		if w.Code != 200 {

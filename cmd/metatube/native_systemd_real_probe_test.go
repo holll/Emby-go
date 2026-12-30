@@ -103,10 +103,10 @@ func assertNativeSystemdRealProbe(t *testing.T, base, state string) {
 		t.Fatal(err)
 	}
 	call(http.MethodPost, "/api/admin/libraries", string(library), http.StatusOK)
-	_, raw = call(http.MethodPost, "/api/admin/scan", "", http.StatusOK)
-	var scan struct{ Success, Failed int }
-	if err := json.Unmarshal(raw, &scan); err != nil || scan.Success != 2 || scan.Failed != 0 {
-		t.Fatalf("scan existing and real libraries: %v %s", err, raw)
+	// Both passes must process both libraries, including the unchanged fixture.
+	scan := nativeScan(t, client, base, token, "?mode=full", "succeeded").Result
+	if scan.Success != 2 || scan.Failed != 0 {
+		t.Fatalf("scan existing and real libraries: %+v", scan)
 	}
 	db, err := store.Open(filepath.Join(state, "data.db"))
 	if err != nil {
@@ -181,11 +181,11 @@ func assertNativeSystemdRealProbe(t *testing.T, base, state string) {
 	if err != nil || indexed.RuntimeSeconds != 7 {
 		t.Fatalf("synchronous probe unexpectedly refreshed index: %+v err=%v", indexed, err)
 	}
-	// Probe writes NFO, not the index. A synchronous scan replaces the stale
+	// Probe writes NFO, not the index. Wait for the scan to replace the stale
 	// duration; codec/dimensions remain NFO-backed, not Movie fields.
-	_, raw = call(http.MethodPost, "/api/admin/scan", "", http.StatusOK)
-	if err := json.Unmarshal(raw, &scan); err != nil || scan.Success != 2 || scan.Failed != 0 {
-		t.Fatalf("rescan probed metadata: %v %s", err, raw)
+	scan = nativeScan(t, client, base, token, "?mode=full", "succeeded").Result
+	if scan.Success != 2 || scan.Failed != 0 {
+		t.Fatalf("rescan probed metadata: %+v", scan)
 	}
 	after, err := db.Movie(movieID)
 	if err != nil || after.Title != title || after.SourcePath != strmPath || after.NFOPath != nfoPath || after.RuntimeSeconds != result.Info.Duration || after.SourceProtocol != "http" || after.SourceContainer != "mp4" {

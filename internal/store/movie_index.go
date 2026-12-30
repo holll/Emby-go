@@ -16,14 +16,16 @@ func (s *Store) IndexMovie(m Movie, size int64, mtime time.Time, actors []ActorR
 		// previous library cannot race another writer's move of this source.
 		var previousID int64
 		var previous sql.NullInt64
-		var previousStatus string
-		err := tx.QueryRow("SELECT id,library_id,status FROM movies WHERE source_path=?", m.SourcePath).Scan(&previousID, &previous, &previousStatus)
+		var previousStatus, previousNote string
+		err := tx.QueryRow(`SELECT id,library_id,status,COALESCE(last_scrape_error,'') FROM movies WHERE source_path=?`,
+			m.SourcePath).Scan(&previousID, &previous, &previousStatus, &previousNote)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		// Match grouped scans: a missing sidecar must not erase a manual row.
 		// A readable NFO still refreshes metadata normally.
-		if previousStatus == "manual" && previous.Valid && previous.Int64 == m.LibraryID && m.Status != "success" && m.Status != "manual" {
+		indexed := m.Status == "success" || m.Status == "manual"
+		if previousStatus == "manual" && previous.Valid && previous.Int64 == m.LibraryID && !indexed {
 			id = previousID
 			if _, err := updateManualScanStructureTx(tx, id, ScanGroupMovie{Movie: m, Size: size, Mtime: mtime}); err != nil {
 				return err
@@ -45,7 +47,14 @@ func (s *Store) IndexMovie(m Movie, size int64, mtime time.Time, actors []ActorR
 		if err := invalidateMovieScanStateTx(tx, m); err != nil {
 			return err
 		}
-		return refreshFeaturesTx(tx, id)
+		if err := refreshFeaturesTx(tx, id); err != nil {
+			return err
+		}
+		// scanCandidate sets NFOPath only after parsing the sidecar.
+		if indexed && m.NFOPath != "" && strings.HasPrefix(previousNote, ScanNFONotePrefix) {
+			return clearScanNoteTx(tx, id)
+		}
+		return nil
 	})
 	if err != nil {
 		return 0, err
@@ -96,25 +105,6 @@ func (s *Store) reindexUnreadableNFO(tx *sql.Tx, m Movie, size int64, mtime time
 		return err
 	}
 	return refreshFeaturesTx(tx, id)
-}
-
-// ClearScanNFONote drops an "unreadable NFO" note once the sidecar parses again.
-// It reads first so the common case (no note) costs no write lock; scrape
-// outcomes and operator confirmations share the column but other prefixes.
-func (s *Store) ClearScanNFONote(movieID int64) error {
-	var note string
-	err := s.db.QueryRow(`SELECT COALESCE(last_scrape_error,'') FROM movies WHERE id=?`, movieID).Scan(&note)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		return err
-	}
-	if !strings.HasPrefix(note, ScanNFONotePrefix) {
-		return nil
-	}
-	_, err = s.db.Exec(`UPDATE movies SET last_scrape_error='' WHERE id=? AND last_scrape_error LIKE ?`, movieID, ScanNFONotePrefix+"%")
-	return err
 }
 
 // invalidateMovieScanStateTx drops the incremental baseline for the indexed

@@ -22,7 +22,7 @@ func TestScanMergesLibraryRootsAndReconcilesRootChanges(t *testing.T) {
 	scanWrite(t, a, "https://media.test/a.mp4")
 	scanWrite(t, stale, "https://media.test/stale.mp4")
 	scanWrite(t, b, "https://media.test/b.mp4")
-	lib, err := s.AddLibraryWithPaths("Multi", []string{r1, r2})
+	lib, err := s.AddLibrary("Multi", r1, r2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestScanUnavailableRootPreventsCleanup(t *testing.T) {
 	b := filepath.Join(r2, "B.strm")
 	scanWrite(t, a, "https://media.test/a.mp4")
 	scanWrite(t, b, "https://media.test/b.mp4")
-	lib, err := s.AddLibraryWithPaths("Multi", []string{r1, r2})
+	lib, err := s.AddLibrary("Multi", r1, r2)
 	if err != nil {
 		t.Fatal(err)
 	}

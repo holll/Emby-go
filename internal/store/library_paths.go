@@ -277,10 +277,8 @@ func libraryPathConflictTx(tx *sql.Tx, libraryID int64, roots normalizedRoots) e
 	return nil
 }
 
-// AddLibraryWithPaths creates a library with validated roots. Unlike the legacy
-// AddLibrary used by fixtures, this administrative entry point requires every
-// root to be an existing directory and rejects overlaps and owned sources.
-func (s *Store) AddLibraryWithPaths(name string, paths []string) (Library, error) {
+// AddLibrary validates all roots and creates the library and its version in one transaction.
+func (s *Store) AddLibrary(name string, paths ...string) (Library, error) {
 	cleanName, roots, err := normalizeLibraryConfig(name, paths)
 	if err != nil {
 		return Library{}, err

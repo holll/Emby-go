@@ -55,7 +55,7 @@ func decodeEnvelope(t *testing.T, status int, raw []byte, wantStatus int, wantCo
 	}
 }
 
-// compatFixture 在 asyncScanFixture 基础上补一份可索引的 NFO，并同步扫描一次。
+// compatFixture 在 asyncScanFixture 基础上补一份可索引的 NFO，并等待扫描任务完成。
 func compatFixture(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
 	a, ts, token := asyncScanFixture(t)
@@ -67,9 +67,7 @@ func compatFixture(t *testing.T) (*httptest.Server, string) {
 	if err := os.WriteFile(filepath.Join(libs[0].Path, "Test Movie (2020).nfo"), []byte(nfo), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if status, raw := embyDo(t, ts, http.MethodPost, "/api/admin/scan", token, ""); status != http.StatusOK {
-		t.Fatalf("初始化扫描: %d %s", status, raw)
-	}
+	requireScan(t, ts, token)
 	return ts, token
 }
 
@@ -277,9 +275,7 @@ func TestEmbyItemCollectionsEndpoint(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if status, raw := embyDo(t, ts, http.MethodPost, "/api/admin/scan", token, ""); status != http.StatusOK {
-		t.Fatalf("扫描: %d %s", status, raw)
-	}
+	requireScan(t, ts, token)
 	status, raw := embyDo(t, ts, http.MethodGet, "/Items?Recursive=true&IncludeItemTypes=Movie&Limit=10", token, "")
 	if status != http.StatusOK {
 		t.Fatalf("列表: %d %s", status, raw)

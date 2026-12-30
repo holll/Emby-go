@@ -180,13 +180,14 @@ func TestAdminDeleteAtomicFailureAndRetry(t *testing.T) {
 				if kind == "libraries" && !store.NotFound(libErr) || kind == "items" && libErr != nil {
 					t.Fatalf("library state after %s: %v", kind, libErr)
 				}
-				for key, want := range map[string]string{"g:version": "3", fmt.Sprintf("lib:%d:version", f.lib): "2", fmt.Sprintf("lib:%d:version", f.other): "1"} {
+				// 两次建库和两次索引均已发布，只有目标库额外发布一次删除。
+				for key, want := range map[string]string{"g:version": "5", fmt.Sprintf("lib:%d:version", f.lib): "3", fmt.Sprintf("lib:%d:version", f.other): "2"} {
 					var got string
 					if err := f.db.QueryRow("SELECT value FROM kv WHERE key=?", key).Scan(&got); err != nil || got != want {
 						t.Fatalf("%s=%s want=%s err=%v", key, got, want, err)
 					}
 				}
-				if f.a.db.Version("g:version") != "3" {
+				if f.a.db.Version("g:version") != "5" {
 					t.Fatal("successful API deletion did not publish exact version")
 				}
 				for path, want := range f.files {

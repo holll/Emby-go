@@ -61,7 +61,7 @@ func TestImageConditionalRequestsAndCachePolicy(t *testing.T) {
 		t.Fatalf("登录失败: %v", err)
 	}
 	call("POST", "/api/admin/libraries", auth.AccessToken, `{"Name":"AV","Path":"`+strings.ReplaceAll(root, `\`, `\\`)+`"}`)
-	call("POST", "/api/admin/scan", auth.AccessToken, "")
+	requireScan(t, ts, auth.AccessToken)
 	id, err := app.db.MovieIDByPath(filepath.Join(root, "IMG-001.strm"))
 	if err != nil || id == 0 {
 		t.Fatalf("取影片 id 失败: %d %v", id, err)

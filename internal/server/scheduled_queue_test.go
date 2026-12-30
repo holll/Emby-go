@@ -41,7 +41,7 @@ func TestScheduledQueueProbeAfterScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !a.beginScan(1, 42, scanner.ScanModeFull) {
+	if !a.beginScanFor(1, 42, scanner.ScanModeFull, 0) {
 		t.Fatal("begin scan")
 	}
 	a.updateScanProgress(scanner.Progress{Done: 12, Total: 45})
@@ -123,7 +123,7 @@ func TestScheduledQueueHandoffAndCancellation(t *testing.T) {
 func TestScheduledQueueScanDiscoveryAndShutdown(t *testing.T) {
 	f := newTranslationFixture(t)
 	a := f.a
-	if !a.beginScan(1, 42, scanner.ScanModeFull) {
+	if !a.beginScanFor(1, 42, scanner.ScanModeFull, 0) {
 		t.Fatal("begin scan")
 	}
 	row, err := a.db.CreateScheduledTask(store.ScheduledTask{Name: "探测", Type: "probe", Cron: "@daily"})
@@ -135,7 +135,7 @@ func TestScheduledQueueScanDiscoveryAndShutdown(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 	waitForNFOQueue(t, a, row.ID)
-	if err := a.beginScrapeFor("scan_discovery", 3, 42, 0); err != nil {
+	if err := a.publishScrape("scan_discovery", 3, 42); err != nil {
 		t.Fatal(err)
 	}
 	a.endScan(nil)

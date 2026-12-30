@@ -1,6 +1,6 @@
 # 对外 API 契约（v2 起）
 
-> 范围：本服务对 Emby 客户端与脚本暴露的 HTTP 接口。v2 的目标是**只增不改**：
+> 范围：本服务对 Emby 客户端与脚本暴露的 HTTP 接口。同一主版本内**只增不改**：
 > 已发布的路径、状态码、JSON 字段语义不破坏；新增字段/端点/可选参数不视为破坏性变更。
 > 架构、实现定位与验证入口见 [项目速读](<PROJECT-GUIDE.md>)。
 > 本文件由契约测试 `internal/server/api_contract_test.go` 守门；改路由/错误信封必须同批更新本文件。
@@ -16,6 +16,7 @@
 - v3.0.0 直接打开 v2.4.0 基线数据库（SQLite schema 29）；新数据库用同一结构一次性初始化，不执行历史迁移。
 - 缺少 `schema_migrations`、账本不完整或不匹配、结构漂移的现有数据库会被拒绝，不会尝试修改或修复；更早的库请先用 v2.4.0 在备份副本上完成迁移。
 - 该数据边界只针对本项目自己的 SQLite 数据；Emby 兼容路由、根路径与 `/emby` 前缀、小写变体、字段和鉴权契约继续保留。
+- 初始化管理员只写 `users`，不再双写 `administrators`，旧表和旧行不删除。外部写入且 `stable_id` 为 NULL 或空串的 API 密钥不再认证（401）、列出或回填；管理员按该密钥删除或带有效前置条件轮转时返回 404。已有稳定 ID 的密钥仍可按 Emby 约定定位、轮转或撤销。
 
 ## 2. 认证
 
@@ -150,13 +151,13 @@
 ### 4.1 多用户管理面（批次 86 起）
 
 - `GET /api/admin/users` → `{"users":[{id,name,is_admin,created_at,last_login_at,library_ids}],"total":n}`；不返回密码哈希。
-- 扫描结果新增可选 `auto_scrape:{status,candidate_count,task_id?,error?}`：按库开关默认关闭；状态 `disabled|no_candidates|not_configured|busy|running|unavailable`。这是扫描响应的不可变交接快照；`status="running"` 与 `task_id` 表示独立的 `scan_discovery` 子任务已登记，不代表其最终结果。用 `GET /api/admin/tasks/:id` 查询该 `task_id` 的终态，刮削任务细项仍见 `/api/admin/scrape/progress` / SSE；进度 `kind="scan_discovery"` 且 `scan_task_id` 指回发起扫描。子任务失败由其任务状态及既有刮削进度 `failures/error/index_refresh_failed` 展示。开关出现在 `GET /api/admin/libraries` 每项的 `auto_scrape_new`，默认 `false`，通过认证管理员的 `GET/PUT /api/admin/libraries/:id/auto-scrape` 查询/更新（PUT body `{"enabled":true|false}`）。仅实际入库扫描触发：异步扫描、旧同步扫描及定时扫描；重建索引与刮削后的索引刷新不触发。候选必须是本轮扫描组事务首次插入且当前仍 `pending`、无已登记 NFO 的精确影片 ID；同轮已成功提交的候选即使后续库扫描失败仍可运行，未提交/失败组不纳入。扫描时发现已有但不可读的 NFO 有独立备注并明确排除；运行前再次检查 sidecar，避免覆盖扫描之后出现的 NFO。只刮削精确 ID，不查询历史积压、不自动重试，配置 `overwrite=false`。
+- 扫描结果新增可选 `auto_scrape:{status,candidate_count,task_id?,error?}`：按库开关默认关闭；状态 `disabled|no_candidates|not_configured|busy|running|unavailable`。这是扫描响应的不可变交接快照；`status="running"` 与 `task_id` 表示独立的 `scan_discovery` 子任务已登记，不代表其最终结果。用 `GET /api/admin/tasks/:id` 查询该 `task_id` 的终态，刮削任务细项仍见 `/api/admin/scrape/progress` / SSE；进度 `kind="scan_discovery"` 且 `scan_task_id` 指回发起扫描。子任务失败由其任务状态及既有刮削进度 `failures/error/index_refresh_failed` 展示。开关出现在 `GET /api/admin/libraries` 每项的 `auto_scrape_new`，默认 `false`，通过认证管理员的 `GET/PUT /api/admin/libraries/:id/auto-scrape` 查询/更新（PUT body `{"enabled":true|false}`）。仅实际入库扫描触发：异步扫描及定时扫描；重建索引与刮削后的索引刷新不触发。候选必须是本轮扫描组事务首次插入且当前仍 `pending`、无已登记 NFO 的精确影片 ID；同轮已成功提交的候选即使后续库扫描失败仍可运行，未提交/失败组不纳入。扫描时发现已有但不可读的 NFO 有独立备注并明确排除；运行前再次检查 sidecar，避免覆盖扫描之后出现的 NFO。只刮削精确 ID，不查询历史积压、不自动重试，配置 `overwrite=false`。
 - `POST /api/admin/users` → 201；`PUT /api/admin/users/:id`、`PUT /api/admin/users/:id/libraries`、`DELETE /api/admin/users/:id`（删除当前账户 400）。
 - `GET /api/admin/login-events?user_id=&start=&limit=&ip=&result=` → 登录审计分页（批次 1110）：`start` 默认 0，`limit` 默认 20、范围 1–100；`user_id`/`start` 必须为非负整数，分页参数只允许单值，显式空值、非法格式、溢出或越界返回 400；`ip` 为 IPv4/IPv6 精确匹配（不支持模糊/CIDR，非法 400），`result` 取 `all|success|failed`。响应 `{"events":[…],"total":n}`，`total` 是筛选后的匹配总数，翻页直接使用。失败登录 `user_id=0`，不归因具体账户。
 - `GET /api/admin/playback-events?user_id=&start=&limit=` → 播放记录合并视图（批次 1110）：同一 `(user_id, movie_id)` 只保留一行，`play_count` 是不同播放会话数（`COUNT(DISTINCT session_key)`），`last_at/position_ticks/last_kind` 取该组合 id 最大的事件；按最近播放倒序，`start` 默认 0、`limit` 默认 20、范围 1–100；分页参数与登录审计相同，非法、空值、重复或越界返回 400。响应 `{"items":[…],"total":n}`。不提供逐次明细；`position_ticks` 由前端按 10,000,000 ticks/秒显示，没有总时长就不算百分比。`movie_title`/`user_name` 为快照，用户删除后仍保留（`user_name` 为空）。当前可见影片有已索引的主海报时，行内附 `has_poster: true`，否则省略；不返回封面的本地路径。后台可用 `movie_id` 请求既有的 `/emby/Items/{id}/Images/Primary` 缩略图。
 - `POST /api/auth/password`（需登录）→ 204，改密后撤销该账户全部会话；改密前已通过密码验证但尚未签发的登录请求也不能再产生有效会话。
 - `POST /api/auth/logout`（需登录）→ 204，仅撤销当前登录 token；其他设备的登录会话及 API 密钥不受影响。Emby 兼容入口 `POST /Sessions/Logout` 保留，按文档返回 **200**。
-- `POST /Users/AuthenticateByName` 成功响应按文档 `AuthenticationResult` 输出 `AccessToken`/`ServerId`/`User`/**`SessionInfo`**。`SessionInfo.Id` 每次登录新签发（本服务不维护设备会话表，客户端只把它当本地标签）；`Client`/`DeviceName`/`DeviceId`/`ApplicationVersion` 回显请求头 `X-Emby-Authorization` 中声明的值，缺失时回落默认值。
+- `POST /Users/AuthenticateByName` 支持 JSON 和表单登录。v3 发布构建使用 `-tags=nomsgpack`，不再专用解码 `application/msgpack` 或 `application/x-msgpack`。成功响应按文档 `AuthenticationResult` 输出 `AccessToken`/`ServerId`/`User`/**`SessionInfo`**。`SessionInfo.Id` 每次登录新签发（本服务不维护设备会话表，客户端只把它当本地标签）；`Client`/`DeviceName`/`DeviceId`/`ApplicationVersion` 回显请求头 `X-Emby-Authorization` 中声明的值，缺失时回落默认值。
 - 可见性（批次 87 起强制）：媒体库按用户授权（`user_libraries`，默认无授权）；未授权库的列表为空、详情/PlaybackInfo/流/代理/播放 404；管理员不受限。Suggestions 与实体聚合也必须限定可见库，实体缓存按授权范围隔离；Images JSON 清单、AdditionalParts、Similar 源影片及个人状态写入遵守同样的对象授权。Emby 数据只认本人；仅图片字节端点保持匿名（已批准兼容边界）。
 
 ### 4.2 独立翻译（管理面）
@@ -180,10 +181,11 @@
 | `GET /api/admin/logs/stream?kind=app\|request&after=<cursor>` | 管理员交互会话专用原始日志 SSE（`fetch` 携带 `X-Emby-Token`），`Cache-Control: no-store`。`event: logs` 的 JSON 数据包含 `kind/text/cursor/reset/gap/has_more`，`id` 为续读游标；`text` 保留文件原文，不解析或脱敏。首次读取文件尾部，重连使用 `after` 补读；轮转或清理导致无法连续读取时明确 `reset/gap`，不承诺永久历史。流内错误通过 `event: error` 返回稳定 `code` 并结束；建立流前的错误仍遵守 JSON 错误信封。 |
 | `POST /api/admin/apikeys/:key/rotate` | `:key` 为稳定 ID `ak_<32hex>`；必须 `If-Match: "ak-<stable_id>-<version>"`（缺失 428、格式非法 400、过期/并发 412）；body `{reason}`（不再要求当前密码，2026-11-10 起）；成功 200 一次返回新明文 `key`（`Cache-Control: no-store`），旧 key 立即失效；`403`/`404`/`412`/`428`/`503` 分类见实现。 |
 | `GET/PUT /api/admin/image-cache/settings`、`POST /api/admin/image-cache/trim` | 缩略图变体目录（`image_cache`）的运行期容量上限：`GET` 返回 `{dir,enabled,max_bytes,used_bytes,files,max_allowed_bytes,config_etag}`（`max_bytes=0` 表示不限制，`used_bytes`/`files` 为变体目录快照，不含临时文件）。`PUT` body `{max_bytes}`（0–64 GiB），必须 `If-Match: "ic1-<max_bytes>"`（缺 428、过期 412 `IMAGE_CACHE_SETTINGS_CHANGED`）；保存立即生效并按新上限清理，配置禁用时返回 `409 IMAGE_CACHE_DISABLED`。`trim` 立即清理过期/超限变体，返回 `{removed,freed_bytes,files,used_bytes,config_etag}`。变体是纯派生数据，清理不影响任何接口语义。 |
-| `GET/PUT /api/admin/webhook/targets` | v2 多目标整集合：`GET` 返回 `version:2`、`targets[{id,name,enabled,url_configured,events,format,timeout_seconds,allow_private}]`、`config_etag`、`multi_target`，永不回显 URL。`PUT` 必须 `If-Match`（缺 428、过期 412）；body `{targets:[...],confirm_delete,confirm_empty_targets}`，按目标 ID 合并秘密（空白 URL 保留、`clear_url` 清除），新目标由服务端生成 `wh_<16hex>` ID；最多 10 个目标、整体 ≤64 KiB；清空需显式确认。v2 形成后旧 `PUT /api/admin/webhook/settings` 返回 `409 WEBHOOK_MULTI_TARGET_CONFIG`，旧 `GET` 标 `multi_target:true`。 |
+| `GET/PUT /api/admin/webhook/targets` | v2 多目标整集合：`GET` 返回 `version:2`、`targets[{id,name,enabled,url,url_configured,events,format,timeout_seconds,allow_private}]`、`config_etag`、`multi_target`。授权管理员可查看目标 URL，GET/PUT 均返回 `Cache-Control: no-store`。`PUT` 必须 `If-Match`（缺 428、过期 412）；body `{targets:[...],confirm_delete,confirm_empty_targets}`，按目标 ID 合并秘密（空白 URL 保留、`clear_url` 清除），新目标由服务端生成 `wh_<16hex>` ID；最多 10 个目标、整体 ≤64 KiB；清空需显式确认。依次读取 v2、v1、YAML；显式关闭或损坏的数据库配置不回退到旧地址。首次成功保存才写 v2。 |
 
 #### 请求 URL 日志（2026-11-09，接口探针已于 2026-11-10 移除）
 
+- **程序日志请求摘要**：普通和 debug 模式均在 `app.log` 为每个进入 Gin 中间件的 HTTP 请求记录一次 `HTTP 请求完成`，含 `method`（未知方法为 `[OTHER]`）、注册路由模板 `route`（未匹配为 `[unmatched]`）、`status` 和 `elapsed`。4xx 为 WARN，5xx 为 ERROR，其余为 INFO。无高频请求过滤；不复制原始路径、参数值、query、头、请求体、响应内容或原始错误。WebSocket 加入在线集合、日志流首批发送成功和刮削进度流首次进入等待时另记连接事件，不逐帧写日志。异步 202 表示受理，不代表任务完成。此摘要不改变 `requests.log`、管理操作审计及监控统计口径。
 - 普通与 debug 请求日志均记录原始 `RequestURI`（构造请求缺省时回退 `URL.RequestURI()`），包括未知路径、敏感路由、全部 query、重复值和原始转义；不再将路径替换为模板或将 query 脱敏。日志字符串仍采用可逆引号转义。普通模式继续高频成功请求降噪，不新增头/body/error 内容，panic 详情仍省略；debug 的敏感头遮盖与敏感路由请求体保护保持不变，审计日志政策不变。
 - 未匹配路由只返回 `404 NOT_FOUND`、`Cache-Control: no-store`，不再记录未实现端点，`/api/admin/probe` 与历史清空接口已删除。历史 `api_probe` 数据保留在库中但不再写入、不再提供查询入口；需要补接口时直接看请求日志。
 - **安全取舍：即使 debug 关闭，URL 内 api_key/token 等凭据仍可能落入 request 日志。** 此项仅取消入站请求 URL 脱敏，不改变历史结构化 app 日志接口、上游错误脱敏、鉴权或响应内容。不恢复历史已遮盖的 URL；关闭 debug 不删除旧记录，也不恢复 URL 脱敏。
@@ -192,7 +194,7 @@
 
 ### 4.4 全量与增量扫描
 
-- `POST /api/admin/tasks/scan?library_id=1&mode=incremental` 继续返回 202 与任务 ID；202 仅表示已接受。省略 `mode` 兼容为 `incremental`（11000+ 库默认增量，仍完整枚举），只接受 `full` / `incremental`。省略或 `library_id=0` 表示全部库，非法或负数 ID 返回 400。旧同步扫描入口使用相同模式解析与执行流程；`reindex` 保持强制全量。
+- `POST /api/admin/tasks/scan?library_id=1&mode=incremental` 继续返回 202 与任务 ID；202 仅表示已接受。省略 `mode` 兼容为 `incremental`（11000+ 库默认增量，仍完整枚举），只接受 `full` / `incremental`。省略或 `library_id=0` 表示全部库，非法或负数 ID 返回 400。`reindex` 保持强制全量。
 - `Idempotency-Key` 在参数合法化后处理：摘要包含操作、库、模式和影响执行的选项。同 key 同摘要返回原任务；同 key 异摘要返回 `409 IDEMPOTENCY_CONFLICT`，包括并发注册时的锁内检查。重放不绕过非法参数检查。
 - 手动扫描可显式提供 `allow_empty_removal=true|false|1|0`；其他值返回 400。已有索引的库突然枚举为空时默认阻止清理，只有明确确认才可继续。确认不绕过读取、取消、库配置、根目录或根标识健康检查。
 - 可选高级参数 `root_marker_path` / `root_marker_sha256` 必须成对提供：前者为库根下的相对文件路径，后者为预期内容的 64 位十六进制 SHA-256。标识文件只读且不自动创建；必须在解析符号链接后仍位于库根内，内容最多 64 KiB。缺失、越界、不匹配或扫描中变化使清单不完整，禁止清理。未配置标识时，根目录身份和空库检查不能识别所有远程挂载部分掉线。
@@ -234,6 +236,7 @@
 
 ### 4.5.1 批量刮削的定向索引刷新
 
+- `POST /api/admin/scrape/run` 和 `POST /api/admin/scrape/avatars` 在取得 NFO 通道后确定候选。无候选返回 200、`total: 0`；非空返回 202，`total` 是应用正数 `limit` 后本轮计划处理的数量，与初始进度一致，不是成功数。取消、熔断可能使最终 `done` 小于 `total`。
 - 手动批量 `POST /api/admin/scrape/run` 与计划刮削使用同一收尾逻辑：只刷新本批实际保存过 NFO 或图片的既有影片，按媒体库和影片组提交，不再自动全库扫描。不为了刷新而导入新影片、吸纳新分段、删除缺失影片或重读本批未写入的其他元数据；保留既有影片 ID、分段和用户数据。批量收尾不触发扫库后的自动补封面；普通扫描及其进度、封面计划任务、单条确认均不变。
 - 刮削与定向刷新全程占用同一 NFO 通道。取消不回滚任何已保存文件；即使该条刮削失败或取消，收尾仍尝试同步它已落盘的 NFO 或图片。只保存了图片时，刷新图片索引而不导入外部编辑的 NFO；文件与索引不构成联合事务。
 - 一组刷新失败不回滚已成功的组，也不跳过其余待刷新组。批量任务报告失败，`GET /api/admin/scrape/progress` 及其 SSE 快照返回 `index_refresh_failed: true` 和脱敏 `error`；取消与刷新失败可以同时报告。`success` 等条数仍反映刮削本身，不是索引全部成功的证明。该错误不表示文件未保存；检查存储后可显式扫库恢复，不自动重试刮削。
@@ -335,7 +338,7 @@
 
 任务摘要持久化在 `task_records`。不是新队列：提交仍复用既有异步扫描执行器，首版不可取消、进程重启不恢复、不补跑；重启时未完成任务只标记中断。
 
-- `POST /api/admin/tasks/scan`：语义不变（202 仅表示已接受）。202 之前先写入摘要行，写入失败直接返回错误，不会出现「已受理但查不到任务」。
+- `POST /api/admin/tasks/scan`：202 仅表示已接受，返回前必须成功写入 `queued` 摘要。执行时进入 `running`，成功时 `succeeded` 与 `result` 一起写入；失败时 `failed` 保留已提交分组的部分结果，互斥冲突未执行时记 `skipped`。实时任务列表仍以 `success` 表示成功，查询本次扫描终态以任务详情为准。
 - `GET /api/admin/tasks`：`{"items":[{"id","type","status","started_at","ended_at?","error?","result?","progress?"}],"running":bool,"history_error":bool}`。items 是进程内实时任务与最近 100 条持久摘要按 `id` 降序合并，同一 id 以内存状态为准；`result` 是执行结果摘要，`result_json` 永不暴露；`history_error=true` 表示摘要读取失败但实时列表仍返回。
 - `progress` 只在运行中的任务与执行器进度按任务 ID 匹配时返回：`{done,total,library_index?,libraries?}`。扫库/重建只统计当前媒体库，`library_index` 从 1 开始；其它任务按本轮目标计数。`total=0` 时不显示比例。媒体信息探测以 `.strm` 文件为单位，`done` 含成功、跳过与失败，不含未处理即中止的文件。探测完成后的持久 `result` 保留 `done/total/success/skipped/failed/cancelled/aborted`；旧记录不补造进度。
 - `GET /api/admin/tasks/{id}`：内存命中返回异步扫描 DTO（`task_id` 等既有字段）；内存已丢失时回落摘要，返回同一 DTO 形状的只读视图（含 `library_id`、`created_at`、`finished_at`、`error`，有结果时含 `result`）。都不存在返回 404。
@@ -344,6 +347,7 @@
 
 ### 4.12.1 计划任务等待队列
 
+- `probe`、`scrape`、`scrape_avatars` 创建与修改共用范围校验：`params.library_id`、`limit` 允许非负整数或十进制整数字符串，省略或 0 分别表示全部库、不限数量。显式 null、负数、小数、溢出或非法类型返回 400，不保存。`probe` 和 `scrape` 的 `only_missing` 以及 `scrape` 的 `overwrite` 只接受布尔值。调度读取到损坏参数时不执行媒体操作。
 - 定时触发和 `POST /api/admin/scheduled/:id/run` 共用执行路径。`scan`、`reindex`、`probe`、`scrape`、`scrape_avatars`、`translate`、`sprites` 在 NFO 通道繁忙时按入队顺序等待，轮到后再读取处理范围。扫库直接交接给自动刮削时，等刮削释放后才继续。每个计划 ID 同时最多有一轮等待或执行；独立封面任务和各业务的手动入口不加入此队列。
 - `GET /api/admin/scheduled` 的等待项返回 `waiting: true`、从 1 开始的 `queue_position` 和 `waiting_for`（当前占用者，有进度时如 `扫库（12 / 45）`），不返回 `running`、`started_at`。获得执行权后显示运行状态，运行时长不含排队时间。这些字段不参与 `config_etag`，不是新的持久化结果状态。
 - `/run` 的 202 只表示接受请求。已经排队的计划再次执行、修改、切换启用或删除返回 409。等待项不支持通过业务取消接口停止，关停时退出等待，重启不恢复、不补跑。
@@ -512,11 +516,12 @@
 ### 4.23 同目录 STRM 多版本（2026-12-22）
 
 - **目录约定（仅同目录、白名单成员）**：版本组由同一目录内的 `<folder>.strm`（可选锚点）、`<folder>-C.strm`、`<folder>-UC.strm`、`<folder>-U.strm`（大小写不敏感）及 `<folder> - <label>.strm`（非空 label）组成；成员 basename 必须精确匹配目录名及白名单后缀。没有无后缀锚点时，C/UC/U/label 成员仍归为一部影片（仅一个成员也保持该组身份）；不会猜测同名不同目录或并列目录。其它文件（包括 `-CD<n>`、不在白名单的后缀和同目录其它影片）不并入。新组或默认成员路径缺失时，按无标锚点、C、UC、U、其它标签的固定顺序选择第一个有效 HTTP(S) 成员；已有默认成员文件存在且地址有效时保持不变，后来新增无标文件不会夺走默认；已有默认文件存在但地址无效时整组跳过并保留旧索引/基线（`incomplete`），不自动改默认。
+- **V 特典版**：目录名匹配 `<字母数字前缀>-<ASCII 数字>`（前缀至少含一个英文字母）时，文件名精确等于 `<folder>V.strm` 的同目录文件也进入版本组，允许没有无标锚点。大写 `V` 必须紧跟数字；`<folder>-V.strm`、`<folder>v.strm`、番号不匹配及跨目录文件不因本规则合并。V 与普通标签同级，不参与 C/UC/U 影片级派生标签；其播放源 `Name` 为 `特典版`，沿用非锚点的路径稳定 `MediaSourceId` 及逐源媒体参数语义。
 - **与 CD 分段互不混排**：带 `-CD<数字>` 的 `.strm` 永不进入版本组，原有 CD 分组/主分段/`AdditionalParts`/`RescanOne` 单独扫描语义不变，本版本不做版本与 multipart 混排；同一目录同时存在 CD 文件与版本文件时按各自规则独立分组。
 - **数据归属与身份**：版本组只保留一个 `movies` 影片行，`version_group_key` 是目录级稳定键；默认源切换、锚点删除或成员替换不改变影片 ID、收藏、播放进度、播放历史和人工元数据。仅剩无标锚点、没有其它版本成员的组仍保留组身份（后续加入成员继续沿用影片 ID），但派生标签为空、按普通单影片标记/刮削语义处理。备用版本持久化在 `alternate_versions`，C/UC/U 的影片级派生标签持久化在 `version_tags`，不写入共享 NFO 的手工标签或 AutoMarks。共享 NFO 固定为 `<folder>.nfo` 且是刮削/编辑写入目标；若共享 NFO 缺失且只有一个旧版本 NFO，只读其元数据且不把它作为写入目标；多个旧版本 NFO 冲突时报告 incomplete/conflict 并保留旧索引。
 - **扫描与标签语义**：全量、增量与 `RescanOne`/`ReindexOne` 采用同口径版本组构建；`RefreshScrapeWrites` 只做定向索引更新，不重新枚举成员。组成员作为依赖原子提交；无效协议成员不公布为可播放版本但仍留在基线。共享 NFO/成员读失败或冲突不会静默清空既有索引；含版本成员的组刮削写入共享 NFO，不按单个成员新写自动版本标签或角标，既有 `AutoMarks` 与手工标签保留。有效 HTTP(S) 的 `-C`、`-UC`、`-U` 成员分别贡献影片级 `中文字幕`、`中文无码`、`无码破解`（表示电影至少有一个对应后缀版本，不是默认播放源属性）；详情/列表 `Tags`/`TagItems`、`Tags`/`TagIds` 过滤、`IncludeItemTypes=Tag` 与 `GET /Tags` 均使用手工标签和派生标签的并集。`GET /Tags` 只展示当前可见影片实际存在的标签；`SearchTerm` 过滤后，将实际存在的三个特殊标签按 `中文字幕`、`中文无码`、`无码破解` 固定置前，再对普通标签排序（`Descending` 仅反转普通标签部分）并分页；手工同名标签按名称照常展示和去重，不按来源区分，不制造不存在的空标签，未授权用户不可见。
 - **旧同目录重复条目保护**：若此前同目录文件曾各自登记为独立电影，在形成/重建版本组时，若旧行位于候选成员路径且存在实际 `userdata`、`playback_sessions` 播放历史或 `status=manual`（人工录入元数据），该旧行不会被其它影片 ID 覆盖或删除：首次识别若命中的默认路径就是该旧行，则沿用其 ID 与用户数据作为组影片；其余受保护候选不并入版本列表，在本次提交 `conflicts` 报告（`用户数据或播放历史` / `人工录入元数据`）；已存在组的默认成员失效而按顺序重选时，若唯一候选会占用另一受保护旧行，则整组跳过并报告冲突，不偷换 ID。无使用痕迹的旧重复行在已证实组事务内淘汰。保护范围仅冲突路径，不表示整组旧数据不变；未冲突成员照常合并；冲突旧行仍保持独立影片可见/可播放；仅在组重建提交时报告冲突，未变化组按 unchanged 跳过不重复报告，人工处理前旧行一直保留。
-- **MediaSource 表示**：详情、列表 `Fields=MediaSources`、`Resume`、`Latest` 和 `PlaybackInfo` 返回默认源在前、备用版本随后。无标 `<folder>.strm` 保留 `mediasource_<movieID>`（仅绑定该路径）；所有 C/UC/U/label 源使用 `mediasource_alt_<sha256(path) 前 8 字节 hex>`，包括被提升为默认的源，ID 不随排序或默认切换改变。`Name` 为 `中文字幕`/`中文无码`/`无码破解` 或原 label；`ItemId` 是数字影片 ID；`DirectStreamUrl` 按当前请求附加凭据。版本无自身 `mediainfo.json` 时只返回通用视频轨和零时长，不借用其它版本技术参数；共享 NFO 探测信息只有在 ProbeURL/ProbeHash 与该源匹配时才可复用，无标锚点保留旧 NFO 技术兼容。
+- **MediaSource 表示**：详情、列表 `Fields=MediaSources`、`Resume`、`Latest` 和 `PlaybackInfo` 返回默认源在前、备用版本随后。无标 `<folder>.strm` 保留 `mediasource_<movieID>`（仅绑定该路径）；非锚点版本源使用 `mediasource_alt_<sha256(path) 前 8 字节 hex>`，包括被提升为默认的源，ID 不随排序或默认切换改变。无后缀单源和组内无标锚点的 `Name` 为 `原版`（锚点即使是备用源也相同）；带后缀的组内源保留 `中文字幕`/`中文无码`/`无码破解`/`特典版` 或原 label，CD 分段的基础名称不变。若该源有通过 STRM 绑定校验的探测结果且含有效视频宽高，`Name` 附加 ` · <画质>`（如 `原版 · 4K`、`特典版 · 1080p`），与整个基础名称相同则不重复添加。仅当该源 STRM 文件名或已探测媒体文件名含独立的 `BluRay` / `Blu-ray` 标记时，再附加 ` · 蓝光`；不从 URL 查询、分辨率、码率或容器推断蓝光。没有匹配探测结果时保留基础名称。`ItemId` 是数字影片 ID；`DirectStreamUrl` 按当前请求附加凭据。版本无自身 `mediainfo.json` 时只返回通用视频轨和零时长，不借用其它版本技术参数；共享 NFO 探测信息只有在 ProbeURL/ProbeHash 与该源匹配时才可复用，无标锚点保留旧 NFO 技术兼容。
 - **媒体探测**：批量（含计划任务）和单条探测都逐个处理已索引的可播放版本，`total` 按 STRM 文件计数。仅默认源更新共享 NFO，其余版本各写自己的 `mediainfo.json`；单条成功列表用 `files[].kind=version` 区分备用版本与 CD 分段。补缺模式独立核对各源绑定，既有默认源已探测时，只补缺失或失效的版本。有效旁文件包含容器总码率时，播放源 `Bitrate` 优先使用该值；没有可用值则按该源可用的轨道码率汇总，仍未知则省略，不继承默认源码率。分段和备用版本写不出自己的旁文件时，按该文件失败计数，不撤销其它文件的成功。
 - **播放选择**：`GET|HEAD /Videos/:id/stream[.ext]` 不传 `MediaSourceId` 播当前默认源；显式 `MediaSourceId` 必须精确匹配组内某个当前源（无标锚点为 `mediasource_<movieID>`，C/UC/U/label 为 `mediasource_alt_<hash>`）并 302 到该版本真实地址；未知、跨影片、已删除或格式非法的 ID 一律 404 `NOT_FOUND` 且不设置 `Location`，不回退默认源。删除默认源后未指定 `MediaSourceId` 跟随新默认源；被删除源的原 ID 与原地址 404。虚拟 CD 分段 ID（`part-<movieID>-<part>`）保持既有行为，仅接受其自身 `mediasource_<partID>`。未授权媒体库仍 404，匿名仍 401。
 - **PlaybackInfo**：`GET|POST /Items/:id/PlaybackInfo`（及 `/Users/:uid/Items/:id/PlaybackInfo`）支持 `MediaSourceId`：GET 可在 query 传入，POST 可在 query 或 JSON 字符串字段 `MediaSourceId` 中传入；同时给出且非空时两者必须一致，冲突返回 400，一致时按该 ID 选择。给出有效选择时仅返回选中源的 `MediaSources`（仍为数组）及 `PlaySessionId`/`ErrorCode` 三字段；不传或为空时返回完整列表（主源在前）。选择无效/跨影片/已删除返回 404，不回退主列表或主源。响应仍不按 `DeviceProfile` 转码协商，`DirectPlay/DirectStream=true`、`Transcoding=false` 不变。
@@ -532,30 +537,21 @@
 - **封面与派生文件**：上传封面仍落在首个根目录；自动封面解析按根目录顺序查找上传图与目录海报，任一当前根目录存在自定义封面时保留。影片海报/sprite/刮削刷新等按影片 `SourcePath` 所属的当前根目录选择输出位置，旧的“仅首根”归属不再适用；广告/预览等写回仍校验来源属于当前根目录。
 - **管理页面**：媒体库卡片展示全部根目录并提供管理员「编辑」弹窗，可修改名称、增删/排序多个文件夹；新增媒体库表单支持添加/移除多个文件夹。媒体库页保留单库扫描、封面、顺序与删除等既有操作。
 
-## 5. 变更规则（v2）
+## 5. 变更规则
 
 - **允许（增量）**：新增端点、新增 JSON 字段、新增可选查询参数/请求头、新增 `code`。
-- **禁止（v2 内）**：删除/改名已发布字段、改变状态码或 `code` 语义、改变认证载体要求、改变 302/转发的可用前提。
-- **弃用**：先登记到下方 §5.1，运行时对旧端点回 `Deprecation`/`Sunset`/`Link` 头；实现至少保留到 `Sunset` 日期，移除视为破坏性变更（升 v3）。
-
-### 5.1 弃用登记表
-
-| 端点 | 替代 | 登记版本 | Sunset | 现状 |
-|---|---|---|---|---|
-| `POST /api/admin/scan`（同步扫描） | `POST /api/admin/tasks/scan`（202 + 任务轮询） | v2.0.0 | 2027-04-01 | 可用；响应带弃用头；Web 前端已迁移到异步入口 |
-
-弃用头（RFC 8594 / RFC 8288）：
-
-```http
-Deprecation: true
-Sunset: Thu, 01 Apr 2027 00:00:00 GMT
-Link: </api/admin/tasks/scan>; rel="successor-version"
-Warning: 299 - "deprecated endpoint; use POST /api/admin/tasks/scan"
-```
-
-规则：登记项必须有可用的替代路径与 `Sunset`；登记表在 `internal/server/deprecation.go`，契约测试核对路径真实存在且响应确实带弃用头。
-- **破坏性变更**：升 v3，并在 v2 最后一个 minor 提供迁移说明与双写/双读窗口。
+- **禁止（同一主版本内）**：删除/改名已发布字段、改变状态码或 `code` 语义、改变认证载体要求、改变 302/转发的可用前提。
+- **弃用**：先登记替代路径和下线日期，运行时对旧端点回 `Deprecation`/`Sunset`/`Link` 头并以契约测试覆盖。实现至少保留到 `Sunset` 日期；破坏性变更须升主版本，提前提供迁移说明和过渡窗口。
 - JSON 字段名大小写、时间格式、ticks 单位（100ns）不得变更。
+
+### 5.1 v3.0.0 管理接口下线
+
+以下路径不再注册，返回 404 `NOT_FOUND`，不重定向：
+
+| 移除 | 替代 |
+|---|---|
+| `POST /api/admin/scan`（提前结束原定至 2027-04-01 的过渡期） | `POST /api/admin/tasks/scan`，202 后按 `task_id` 查询 `GET /api/admin/tasks/:id`；`GET /api/admin/scan/progress` 仍是全局进度。 |
+| `GET/PUT /api/admin/webhook/settings` | `GET/PUT /api/admin/webhook/targets`；试发和投递历史接口不变。 |
 
 ## 6. 门禁
 

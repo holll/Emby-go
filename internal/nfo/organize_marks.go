@@ -56,7 +56,7 @@ func readAutoMarksPlan(path string, previous, current []string, overwrite bool) 
 		return AutoMarksPlan{}, "", err
 	}
 	text := string(raw)
-	if _, err := findClosingMovie(text); err != nil {
+	if _, _, err := movieElements(text, nil); err != nil {
 		return AutoMarksPlan{}, "", err
 	}
 	plan, err := mergeAutoMarkTags(text, previous, nil, current, overwrite, lockedTags(text, false)["tag"])

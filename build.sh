@@ -29,7 +29,7 @@ echo "Building $OUTFILE"
 echo "---------------------------------------------------"
 
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go build -trimpath -o "$OUTFILE" \
+  go build -tags=nomsgpack -trimpath -o "$OUTFILE" \
   -ldflags "-s -w -X main.version=$VERSION -X main.commit=$COMMIT -X main.buildTime=$BUILDTIME" \
   ./cmd/metatube
 

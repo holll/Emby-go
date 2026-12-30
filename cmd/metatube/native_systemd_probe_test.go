@@ -123,7 +123,7 @@ func launchNativeSystemdProbe(t *testing.T, base, media, dbPath string) store.Mo
 		t.Fatal(err)
 	}
 	call("/api/admin/libraries", string(library), http.StatusOK)
-	if scan := call("/api/admin/scan", "", http.StatusOK); scan["success"] != float64(1) {
+	if scan := nativeScan(t, client, base, token, "", "succeeded").Result; scan.Success != 1 {
 		t.Fatalf("scan=%v", scan)
 	}
 	db, err := store.Open(dbPath)

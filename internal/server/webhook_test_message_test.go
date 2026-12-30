@@ -83,7 +83,7 @@ func TestAdminWebhookTestDraftOnlyAndDeliveryResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	savedBefore := webhookSettingsCall(f.a, "GET", "fixture-admin-delete", "", "").Body.String()
+	savedBefore := decodeWebhookTargets(t, webhookTargetsRequest(f.a, "GET", "fixture-admin-delete", "", "")).ETag
 	var calls atomic.Int32
 	for _, format := range []string{"json", "form"} {
 		receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +155,7 @@ func TestAdminWebhookTestDraftOnlyAndDeliveryResults(t *testing.T) {
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("test mutated persistent settings", fmt.Sprint(before), fmt.Sprint(after))
 	}
-	if savedAfter := webhookSettingsCall(f.a, "GET", "fixture-admin-delete", "", "").Body.String(); savedAfter != savedBefore {
+	if savedAfter := decodeWebhookTargets(t, webhookTargetsRequest(f.a, "GET", "fixture-admin-delete", "", "")).ETag; savedAfter != savedBefore {
 		t.Fatal("test changed active config")
 	}
 }

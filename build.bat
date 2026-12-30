@@ -46,7 +46,7 @@ for %%T in (windows/amd64 linux/amd64) do (
         echo Building !OUTFILE!
         echo ---------------------------------------------------
 
-        go build -o "!OUTFILE!" -ldflags "!LDFLAGS!" ./cmd/metatube
+        go build -tags=nomsgpack -o "!OUTFILE!" -ldflags "!LDFLAGS!" ./cmd/metatube
         if errorlevel 1 (
             echo.
             echo Build failed: !GOOS!/!GOARCH!

@@ -24,13 +24,36 @@
 .dashboard .dash-full { grid-column: 1 / -1; }
 .dashboard .dash-panel, .dashboard .dash-trends { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-16); align-items: start; min-inline-size: 0; }
 .dashboard .dash-panel:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
-.dashboard .dash-live-counts { display: flex; flex-wrap: wrap; gap: var(--space-6) var(--space-16); font-size: var(--text-13); color: var(--dash-muted); }
-.dashboard .dash-live-counts strong { color: var(--dash-ink); font-variant-numeric: tabular-nums; }
-.dashboard .dash-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--dash-line); }
-.dashboard .dash-tabs button { min-inline-size: 0; border: 0; border-bottom: 2px solid transparent; padding: var(--space-6) 4px; background: transparent; color: var(--dash-muted); font: inherit; overflow-wrap: anywhere; }
+.dash-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-8); }
+.dash-summary > :is(div, a) {
+  display: grid; align-content: start; gap: var(--space-8); padding: var(--space-16);
+  border-radius: var(--radius); background: var(--dash-panel); text-decoration: none; overflow-wrap: anywhere;
+}
+.dash-summary span { display: flex; gap: var(--space-8); align-items: center; color: var(--dash-muted); font-size: var(--text-13); }
+.dash-summary svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.dash-summary strong { font: 600 var(--text-24)/1.2 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--dash-ink); }
+.dash-summary a:hover { background: var(--surface-hover); }
+.dash-summary a span::after { content: "↗"; margin-inline-start: auto; color: var(--accent); }
+.dash-summary a:is(:hover, :focus-visible) span { color: var(--accent); }
+.dashboard .dash-summary-note { font-size: var(--text-13); color: var(--dash-amber); }
+.dashboard :is(.dash-summary-note, .dash-feedback):empty { display: none; }
+.dashboard .dash-statusbar { display: flex; gap: var(--space-8); justify-content: space-between; align-items: center; }
+.dashboard .dash-tabs { flex: 1; max-width: 400px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); padding: var(--space-4); background: var(--dash-panel); border-radius: var(--radius-sm); }
+.dashboard .dash-tabs button { min-inline-size: 0; border: 0; border-radius: var(--radius-xs); padding: var(--space-4); background: transparent; color: var(--dash-muted); font: inherit; overflow-wrap: anywhere; }
 .dashboard .dash-tabs button:hover { background: var(--surface-hover); }
-.dashboard .dash-tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--dash-ink); font-weight: 700; }
-.dashboard .dash-tabs button:focus-visible { outline-offset: -4px; }
+.dashboard .dash-tabs button[aria-selected="true"] { background: var(--surface-active); color: var(--text); font-weight: 700; }
+.dashboard .dash-tabs button:focus-visible { outline-offset: -2px; }
+.dashboard .dash-wide { padding: var(--space-8); }
+.dash-wide svg { width: 18px; height: 18px; }
+@container dashboard (inline-size < 480px) {
+  .dashboard .dash-tabs { gap: 0; }
+  .dash-wide span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@container dashboard (min-inline-size: 640px) {
+  .dash-summary { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-16); }
+  .dash-summary > :is(div, a) { padding: var(--space-20); }
+  .dash-summary strong { font-size: var(--text-30); }
+}
 .dashboard .dash-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-12); }
 /* 4 × 128px KPI tiles + 3 × 12px gaps. */
 @container dashboard (min-inline-size: 548px) {
@@ -61,7 +84,6 @@
 .dashboard .btn[aria-disabled="true"] { cursor: wait; opacity: .6; }
 .dashboard :is(.dash-controls, .dash-chart-options) .btn[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); font-weight: 650; }
 .dashboard .dash-feedback { flex-basis: 100%; color: var(--dash-amber); font-size: var(--text-12); }
-.dashboard .dash-feedback:empty { display: none; }
 .dashboard .dash-kpi { padding-block: var(--space-12); }
 .dashboard .dash-kpi h3 { font-size: var(--text-13); color: var(--dash-muted); font-weight: 500; }
 .dashboard .dash-kpi p { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-8); margin-top: var(--space-6); }
@@ -118,12 +140,12 @@
 .dashboard .dash-library-foot { margin-bottom: var(--space-12); }
 .dashboard .dash-service-cards { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-16); align-items: start; min-width: 0; }
 /* 现场：三段档案行。外层只留一个框，段与段用分隔线；正在播放与任务并列，活动整行。 */
-.dashboard .dash-live { counter-reset: live-row; gap: 0; align-items: stretch; background: var(--dash-panel); border: 1px solid var(--dash-line); border-radius: var(--radius); }
-.dashboard .dash-live > .dash-card { padding: var(--space-8) var(--panel-inset); background: transparent; border: 0; border-radius: 0; }
+.dashboard .dash-live { gap: 0; align-items: stretch; background: var(--dash-panel); border: 1px solid var(--dash-line); border-radius: var(--radius); }
+.dashboard .dash-live > .dash-card { padding: var(--space-16) var(--panel-inset); background: transparent; border: 0; border-radius: 0; }
 .dashboard .dash-live > .dash-card + .dash-card { border-top: 1px solid var(--dash-line); }
-.dashboard .dash-live .dash-panel-head { align-items: center; min-height: 44px; margin-bottom: var(--space-2); padding-bottom: 0; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
-.dashboard .dash-live .dash-panel-head h2 { display: flex; align-items: baseline; gap: var(--space-8); min-width: 0; font-size: var(--text-16); font-weight: 700; letter-spacing: .01em; }
-.dashboard .dash-live > .dash-card .dash-panel-head h2::before { counter-increment: live-row; content: "0" counter(live-row); color: var(--dash-muted); font: 600 var(--text-11)/1 var(--font-mono); letter-spacing: .12em; }
+.dashboard .dash-live .dash-panel-head { align-items: center; min-height: 44px; margin-bottom: var(--space-8); }
+.dashboard .dash-live .dash-panel-head h2 { display: flex; align-items: center; gap: var(--space-8); min-width: 0; font-size: var(--text-16); font-weight: 700; letter-spacing: .01em; }
+.dash-live .dash-panel-head svg { width: 18px; height: 18px; fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 .dashboard .dash-live .dash-panel-head a { display: inline-flex; align-items: center; min-height: 44px; font-size: var(--text-12); flex-shrink: 0; }
 .dashboard .dash-live :is(.dash-session-list, .dash-task-list, .dash-activity-list) { display: grid; gap: 0; list-style: none; padding: 0; margin: 0; }
 .dashboard .dash-live :is(.dash-session-list, .dash-task-list, .dash-activity-list) > li { border-bottom: 1px solid rgba(255, 255, 255, 0.07); }
@@ -165,9 +187,10 @@
 .dashboard .dash-fields > div { margin-bottom: var(--space-8); }
 .dashboard .dash-disclosure { border-top: 1px solid var(--dash-line); margin-top: var(--space-8); }
 .dashboard .dash-disclosure > summary { padding-block: var(--space-10); color: var(--dash-cyan); font-size: var(--text-13); }
-.dashboard .dash-footer { padding-block: var(--space-6); }
+.dashboard .dash-footer { padding-block: var(--space-8); }
 .dashboard .dash-footer nav { display: flex; flex-wrap: wrap; gap: var(--space-8) var(--space-20); }
-.dashboard .dash-footer a { display: inline-flex; min-height: 44px; align-items: center; font-size: var(--text-12); }
+.dashboard .dash-footer a { text-decoration: none; color: var(--muted); display: inline-flex; min-height: 44px; align-items: center; font-size: var(--text-12); }
+.dashboard .dash-footer a:is(:hover, :focus-visible) { text-decoration: underline; color: var(--accent); }
 /* 用户显式选择的大屏布局；离页销毁控制器移除此状态。 */
 body.dashboard-wide .sidebar, body.dashboard-wide .topbar { display: none; }
 body.dashboard-wide .main { margin-left: 0; }

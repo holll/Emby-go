@@ -73,10 +73,7 @@ func scanOnce(t *testing.T, ts *httptest.Server, token string) {
 			t.Fatalf("关闭自动封面 %s: %d %v", path, resp.StatusCode, body)
 		}
 	}
-	resp, body := embyCall(t, ts, "POST", "/api/admin/scan", token, "")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("扫描: %d %v", resp.StatusCode, body)
-	}
+	requireScan(t, ts, token)
 }
 
 // TestAdminItemDetail 覆盖详情抽屉的数据契约：文件分组、流信息、演员头像可用性、探测状态。

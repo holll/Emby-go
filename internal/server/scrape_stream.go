@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -45,6 +46,7 @@ func (a *App) adminScrapeStream(c *gin.Context) {
 	// A fixed cadence avoids a DB lookup for each in-memory progress update.
 	heartbeat := time.NewTicker(5 * time.Second)
 	defer heartbeat.Stop()
+	first := true
 	for {
 		a.scrapeTaskMu.Lock()
 		status := a.scrapeStatus
@@ -57,6 +59,10 @@ func (a *App) adminScrapeStream(c *gin.Context) {
 		data, err := json.Marshal(status)
 		if err != nil || !send(fmt.Sprintf("event: progress\ndata: %s\n\n", data)) || !status.Running {
 			return
+		}
+		if first {
+			slog.Info("刮削进度流已连接", "route", c.FullPath())
+			first = false
 		}
 	wait:
 		for {

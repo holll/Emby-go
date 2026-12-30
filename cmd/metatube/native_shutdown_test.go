@@ -305,8 +305,7 @@ func TestNativeBinarySIGTERMActiveProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	call("/api/admin/libraries", string(lib), http.StatusOK)
-	scan := call("/api/admin/scan", "", http.StatusOK)
-	if scan["success"] != float64(1) {
+	if scan := nativeScan(t, client, base, token, "", "succeeded").Result; scan.Success != 1 {
 		t.Fatalf("scan=%v", scan)
 	}
 	db, err := store.Open(dbPath)

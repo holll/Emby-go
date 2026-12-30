@@ -24,7 +24,6 @@ func TestStabilityPermissionsManagementRouteInventory(t *testing.T) {
 		"POST /api/admin/libraries/:id/move":       "request-snapshot",
 		"POST /api/admin/libraries/:id/cover":      "request-snapshot",
 		"DELETE /api/admin/libraries/:id/cover":    "request-snapshot",
-		"POST /api/admin/scan":                     "admission",
 		"POST /api/admin/tasks/scan":               "admission",
 		"POST /api/admin/probe/media":              "admission",
 		"POST /api/admin/probe/media/cancel":       "admission",
@@ -41,7 +40,6 @@ func TestStabilityPermissionsManagementRouteInventory(t *testing.T) {
 		"PUT /api/admin/logs/settings":             "configuration-snapshot",
 		"PUT /api/admin/image-cache/settings":      "configuration-snapshot",
 		"POST /api/admin/image-cache/trim":         "request-snapshot",
-		"PUT /api/admin/webhook/settings":          "configuration-snapshot",
 		"PUT /api/admin/webhook/targets":           "configuration-snapshot",
 		// 投递历史是只读审计面；清空只删除本地历史行，不触碰配置或远端。
 		"DELETE /api/admin/webhook/deliveries": "request-snapshot",

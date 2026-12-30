@@ -70,6 +70,19 @@ func decodeWebhookTargets(t *testing.T, w *httptest.ResponseRecorder) webhookTar
 	return body
 }
 
+func TestLegacyWebhookSettingsRouteRemoved(t *testing.T) {
+	a, token := logsTestApp(t)
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		req := httptest.NewRequest(method, "/api/admin/webhook/settings", nil)
+		req.Header.Set("X-Emby-Token", token)
+		w := httptest.NewRecorder()
+		a.router.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("%s legacy webhook settings status=%d", method, w.Code)
+		}
+	}
+}
+
 func TestWebhookTargetsPreconditionsMergeAndClear(t *testing.T) {
 	a, token := logsTestApp(t)
 	initial := decodeWebhookTargets(t, webhookTargetsRequest(a, http.MethodGet, token, "", ""))
@@ -93,27 +106,6 @@ func TestWebhookTargetsPreconditionsMergeAndClear(t *testing.T) {
 	if saved.Targets[0].URL != "https://example.com/hook" || loaded.Targets[0].URL != saved.Targets[0].URL {
 		t.Fatal("administrator PUT and GET must return the saved URL")
 	}
-	// 旧单目标接口：GET 标注 multi_target，PUT 拒绝覆盖整个集合。
-	legacyReq := httptest.NewRequest(http.MethodGet, "/api/admin/webhook/settings", nil)
-	legacyReq.Header.Set("X-Emby-Token", token)
-	legacyW := httptest.NewRecorder()
-	a.router.ServeHTTP(legacyW, legacyReq)
-	var legacyView map[string]any
-	if legacyW.Code != http.StatusOK || json.Unmarshal(legacyW.Body.Bytes(), &legacyView) != nil || legacyView["multi_target"] != true {
-		t.Fatalf("legacy view status=%d body=%s", legacyW.Code, legacyW.Body.String())
-	}
-	oldTag := legacyW.Header().Get("ETag")
-	oldBody := `{"enabled":false,"events":["item.updated"],"format":"json","timeout_seconds":5,"allow_private":false}`
-	oldSave := httptest.NewRequest(http.MethodPut, "/api/admin/webhook/settings", strings.NewReader(oldBody))
-	oldSave.Header.Set("X-Emby-Token", token)
-	oldSave.Header.Set("If-Match", oldTag)
-	oldSave.Header.Set("Content-Type", "application/json")
-	oldSaveW := httptest.NewRecorder()
-	a.router.ServeHTTP(oldSaveW, oldSave)
-	if oldSaveW.Code != http.StatusConflict {
-		t.Fatalf("legacy put status=%d body=%s", oldSaveW.Code, oldSaveW.Body.String())
-	}
-
 	// 未提交 URL 表示保留；clear_url 才清除。按 ID 合并，不按数组位置。
 	nextTag := webhookTargetsRequest(a, http.MethodGet, token, "", "").Header().Get("ETag")
 	keep := fmt.Sprintf(`{"targets":[{"id":%q,"name":"保留目标","enabled":false,"events":["item.updated","item.rate"],"format":"json","timeout_seconds":5,"allow_private":false}]}`, legacyWebhookTargetID)
@@ -158,20 +150,28 @@ func TestWebhookTargetsPreconditionsMergeAndClear(t *testing.T) {
 }
 
 func TestWebhookTargetsAdminURLReadSaveReloadAndClear(t *testing.T) {
-	a, token := logsTestApp(t)
+	seed, token := logsTestApp(t)
 	const legacyURL = "https://example.com/legacy-url-canary?key=legacy-query-canary"
 	const savedURL = "https://example.com/saved-url-canary?key=saved-query-canary"
 
-	// The multi-target view also exposes the URL adapted from legacy settings,
-	// while the legacy settings API itself remains write-only.
-	legacy := webhookSettingsCall(a, http.MethodGet, token, "", "")
-	legacySave := webhookSettingsCall(a, http.MethodPut, token, legacy.Header().Get("ETag"), webhookSettingsBody(legacyURL, false, "item.updated"))
-	if legacySave.Code != http.StatusOK || strings.Contains(legacySave.Body.String(), "legacy-url-canary") {
-		t.Fatal("legacy settings must save successfully without exposing its URL")
+	// Seed the exact persisted v1 shape, not an HTTP request to the retired API.
+	legacy := fmt.Sprintf(`{"version":1,"config":{"Enabled":false,"URL":%q,"Events":["item.updated"]}}`, legacyURL)
+	if err := seed.db.SetSetting(settingWebhookV1, legacy); err != nil {
+		t.Fatal(err)
 	}
+	cfg := seed.cfg
+	seed.Close()
+	a, err := newApp(cfg, cache.NewMemory(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
 	initial := decodeWebhookTargets(t, webhookTargetsRequest(a, http.MethodGet, token, "", ""))
 	if initial.Multi || len(initial.Targets) != 1 || initial.Targets[0].URL != legacyURL || !initial.Targets[0].URLConfigured {
 		t.Fatal("administrator must be able to read the adapted legacy URL")
+	}
+	if raw, err := a.db.Setting(settingWebhookV2); err != nil || raw != "" {
+		t.Fatal("loading legacy settings must not persist v2", err)
 	}
 	body := fmt.Sprintf(`{"targets":[{"id":%q,"name":"saved","enabled":false,"url":%q,"events":["item.updated"],"format":"json","timeout_seconds":5}]}`, initial.Targets[0].ID, savedURL)
 	saved := decodeWebhookTargets(t, webhookTargetsRequest(a, http.MethodPut, token, initial.ETag, body))
@@ -179,7 +179,9 @@ func TestWebhookTargetsAdminURLReadSaveReloadAndClear(t *testing.T) {
 		t.Fatal("administrator PUT must return the saved URL")
 	}
 
-	cfg := a.cfg
+	if raw, err := a.db.Setting(settingWebhookV1); err != nil || raw != legacy {
+		t.Fatal("saving targets must not rewrite legacy settings", err)
+	}
 	a.Close()
 	reopened, err := newApp(cfg, cache.NewMemory(16))
 	if err != nil {
@@ -251,12 +253,12 @@ func TestWebhookTargetsNewIDsAndDeleteConfirmation(t *testing.T) {
 	a, token := logsTestApp(t)
 	tag := webhookTargetsRequest(a, http.MethodGet, token, "", "").Header().Get("ETag")
 	enabledDelete := `{"targets":[{"name":"新目标","enabled":true,"url":"https://example.com/new","events":["item.deleted"],"format":"json","timeout_seconds":5}]}`
-	if w := webhookTargetsRequest(a, http.MethodPut, token, tag, enabledDelete); w.Code != http.StatusBadRequest {
+	if w := webhookTargetsRequest(a, http.MethodPut, token, tag, enabledDelete); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "WEBHOOK_DELETE_CONFIRMATION_REQUIRED") {
 		t.Fatalf("delete confirm status=%d body=%s", w.Code, w.Body.String())
 	}
 	withConfirm := `{"targets":[{"name":"新目标","enabled":true,"url":"https://example.com/new","events":["item.deleted"],"format":"json","timeout_seconds":5}],"confirm_delete":true}`
 	body := decodeWebhookTargets(t, webhookTargetsRequest(a, http.MethodPut, token, tag, withConfirm))
-	if len(body.Targets) != 1 || !strings.HasPrefix(body.Targets[0].ID, "wh_") || len(body.Targets[0].ID) != 19 {
+	if !a.webhookSender().Subscribed("item.deleted") || len(body.Targets) != 1 || !strings.HasPrefix(body.Targets[0].ID, "wh_") || len(body.Targets[0].ID) != 19 {
 		t.Fatalf("targets=%+v", body.Targets)
 	}
 	// 第二次保存不提供 URL 时继续保留秘密。
@@ -265,5 +267,18 @@ func TestWebhookTargetsNewIDsAndDeleteConfirmation(t *testing.T) {
 	kept := decodeWebhookTargets(t, webhookTargetsRequest(a, http.MethodPut, token, secondTag, keepBody))
 	if !kept.Targets[0].URLConfigured || kept.Targets[0].Name != "改名" || kept.Targets[0].TimeoutSeconds != 6 {
 		t.Fatalf("kept=%+v", kept.Targets)
+	}
+	clear := fmt.Sprintf(`{"targets":[{"id":%q,"name":"改名","enabled":true,"clear_url":true,"events":["item.deleted"]}]}`, body.Targets[0].ID)
+	if w := webhookTargetsRequest(a, http.MethodPut, token, kept.ETag, clear); w.Code != http.StatusBadRequest {
+		t.Fatal("enabled target must not lose its URL", w.Code)
+	}
+	clear = strings.Replace(clear, `"enabled":true`, `"enabled":false`, 1)
+	disabled := decodeWebhookTargets(t, webhookTargetsRequest(a, http.MethodPut, token, kept.ETag, clear))
+	if disabled.Targets[0].URLConfigured || a.webhookSender().Subscribed("item.deleted") {
+		t.Fatal("cleared target still active")
+	}
+	a.BeginShutdown()
+	if w := webhookTargetsRequest(a, http.MethodPut, token, disabled.ETag, clear); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("save during shutdown: %d", w.Code)
 	}
 }

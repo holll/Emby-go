@@ -141,7 +141,7 @@ func TestScanReconcileRejectsReplacedIdentityAcrossStores(t *testing.T) {
 	path := t.TempDir() + "/reconcile.db"
 	a := versionStore(t, path)
 	b := versionStore(t, path)
-	lib, err := a.AddLibrary("reconcile", "/reconcile")
+	lib, err := a.AddLibrary("reconcile", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -116,12 +116,11 @@ func assertNativeSystemdReadBoundary(t *testing.T, base, state, token, mode, nam
 	if libraryID == 0 {
 		t.Fatal("created library missing from database")
 	}
-	scanPath := fmt.Sprintf("/api/admin/scan?library_id=%d&mode=full", libraryID)
-	var baseline scanner.Result
-	if raw := call(http.MethodPost, scanPath, "", http.StatusOK); json.Unmarshal(raw, &baseline) != nil || baseline.Success != 1 || baseline.Pending != 1 || !baseline.CleanupPerformed {
-		t.Fatalf("initial scan: %s", raw)
+	scanQuery := fmt.Sprintf("?library_id=%d&mode=", libraryID)
+	baseline := nativeScan(t, client, base, token, scanQuery+"full", "succeeded").Result
+	if baseline.Success != 1 || baseline.Pending != 1 || !baseline.CleanupPerformed {
+		t.Fatalf("initial scan: %+v", baseline)
 	}
-	scanPath = fmt.Sprintf("/api/admin/scan?library_id=%d&mode=%s", libraryID, mode)
 	id, err := db.MovieIDByPath(source)
 	if err != nil {
 		t.Fatal(err)
@@ -198,11 +197,9 @@ func assertNativeSystemdReadBoundary(t *testing.T, base, state, token, mode, nam
 			}
 		}
 	}
-	want := http.StatusOK
+	want := "succeeded"
 	if strings.HasSuffix(name, "-denied") {
-		want = http.StatusInternalServerError
-	}
-	if want == http.StatusInternalServerError {
+		want = "failed"
 		var permissions unix.Stat_t
 		if err := unix.Stat(target, &permissions); err != nil {
 			t.Fatal(err)
@@ -211,27 +208,25 @@ func assertNativeSystemdReadBoundary(t *testing.T, base, state, token, mode, nam
 			t.Fatalf("permission fixture must be root-owned 0600: %+v", permissions)
 		}
 	}
-	scanRaw := call(http.MethodPost, scanPath, "", want)
-	if want == http.StatusInternalServerError && !strings.Contains(string(scanRaw), "scan incomplete: source read failed") {
-		t.Fatalf("expected service file-read failure: %s", scanRaw)
+	task := nativeScan(t, client, base, token, scanQuery+mode, want)
+	if want == "failed" && !strings.Contains(task.Error, "scan incomplete: source read failed") {
+		t.Fatalf("expected service file-read failure: %s", task.Error)
 	}
-	// Failed synchronous scans return an error envelope; the progress
-	// endpoint retains the merged partial result for that finished run.
 	var progress struct {
 		scanner.Result
+		TaskID  int64 `json:"task_id"`
 		Running bool
 	}
 	raw := call(http.MethodGet, "/api/admin/scan/progress", "", http.StatusOK)
-	if err := json.Unmarshal(raw, &progress); err != nil || progress.Running {
+	if err := json.Unmarshal(raw, &progress); err != nil || progress.Running || progress.TaskID != task.ID {
 		t.Fatalf("finished scan progress: %v %s", err, raw)
 	}
-	if want == http.StatusOK {
-		// The successful response carries final cleanup counters; progress
-		// snapshots are emitted before that final cleanup phase.
-		if err := json.Unmarshal(scanRaw, &progress.Result); err != nil {
-			t.Fatalf("scan result: %v %s", err, scanRaw)
-		}
+	// Successful progress snapshots precede cleanup. Failed runs must expose
+	// the committed partial counts both here and on the task itself.
+	if want == "failed" && (!progress.Incomplete || progress.CleanupPerformed || progress.Deleted != 0 || progress.Success != 1 || progress.UnreadableNFO != 0 || progress.Failed != 1) {
+		t.Fatalf("fault lost partial progress: %s", raw)
 	}
+	result := task.Result
 	healthyID, err := db.MovieIDByPath(filepath.Join(media, "B.strm"))
 	if err != nil {
 		t.Fatal(err)
@@ -241,12 +236,12 @@ func assertNativeSystemdReadBoundary(t *testing.T, base, state, token, mode, nam
 		t.Fatalf("healthy group was not committed during fault scan: %+v err=%v", healthy, err)
 	}
 	if name == "regular-symlinks" {
-		if progress.Success != 2 || progress.Incomplete || !progress.CleanupPerformed || progress.Deleted != 1 {
-			t.Fatalf("ordinary file symlinks rejected: %s", raw)
+		if result.Success != 2 || result.Incomplete || !result.CleanupPerformed || result.Deleted != 1 {
+			t.Fatalf("ordinary file symlinks rejected: %+v", result)
 		}
 	} else {
-		if !progress.Incomplete || progress.CleanupPerformed || progress.Deleted != 0 || progress.Success != 1 || progress.UnreadableNFO != 0 || (want == http.StatusOK && (progress.Skipped != 1 || progress.Failed != 0)) || (want == http.StatusInternalServerError && progress.Failed != 1) {
-			t.Fatalf("fault lost partial result/cleanup protection: %s", raw)
+		if !result.Incomplete || result.CleanupPerformed || result.Deleted != 0 || result.Success != 1 || result.UnreadableNFO != 0 || (want == "succeeded" && (result.Skipped != 1 || result.Failed != 0)) || (want == "failed" && result.Failed != 1) {
+			t.Fatalf("fault lost partial result/cleanup protection: %+v", result)
 		}
 		after, err := db.Movie(id)
 		if err != nil || !reflect.DeepEqual(before, after) {
@@ -281,14 +276,13 @@ func assertNativeSystemdReadBoundary(t *testing.T, base, state, token, mode, nam
 		}
 		write(target, data)
 		write(meta, strings.Replace(metaBody, "Boundary original", "Boundary repaired", 1))
-		var recovered scanner.Result
-		raw = call(http.MethodPost, scanPath, "", http.StatusOK)
+		recovered := nativeScan(t, client, base, token, scanQuery+mode, "succeeded").Result
 		wantSuccess, wantUnchanged := 2, 0
 		if mode == "incremental" {
 			wantSuccess, wantUnchanged = 1, 1
 		}
-		if err := json.Unmarshal(raw, &recovered); err != nil || recovered.Success != wantSuccess || recovered.UnchangedGroups != wantUnchanged || recovered.Failed != 0 || recovered.Incomplete || !recovered.CleanupPerformed || recovered.Deleted != 1 {
-			t.Fatalf("repaired scan: %v %s", err, raw)
+		if recovered.Success != wantSuccess || recovered.UnchangedGroups != wantUnchanged || recovered.Failed != 0 || recovered.Incomplete || !recovered.CleanupPerformed || recovered.Deleted != 1 {
+			t.Fatalf("repaired scan: %+v", recovered)
 		}
 	}
 	if _, err := db.MovieIDByPath(orphan); !store.NotFound(err) {

@@ -19,6 +19,9 @@
 *.db
 *.db-shm
 *.db-wal
+/pid4
+/pid5
+/dump.rdb
 
 # Local config（私人配置不入库，示例见 config.example.yaml）
 /config.yaml

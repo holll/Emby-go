@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 // so invalidation cannot accidentally use a default library ID.
 type indexedDeleteFixture struct {
 	s                            *Store
+	victimPath                   string
 	lib, other, victim, survivor int64
 }
 
@@ -22,17 +24,17 @@ func newIndexedDeleteFixture(t *testing.T) indexedDeleteFixture {
 	t.Helper()
 	s, other := newFeatureStore(t)
 	s.waitFeaturesReady()
-	lib, err := s.AddLibrary("Delete target", "/fixture/delete")
+	lib, err := s.AddLibrary("Delete target", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := indexedDeleteFixture{s: s, lib: lib.ID, other: other}
+	f := indexedDeleteFixture{s: s, lib: lib.ID, other: other, victimPath: filepath.Join(lib.Path, "victim.strm")}
 	for _, item := range []struct {
 		lib         int64
 		path, actor string
 		id          *int64
 	}{
-		{f.lib, "/fixture/delete/victim.strm", "Victim actor", &f.victim},
+		{f.lib, f.victimPath, "Victim actor", &f.victim},
 		{f.other, "/fixture/other/survivor.strm", "Other actor", &f.survivor},
 	} {
 		id, err := s.IndexMovie(Movie{LibraryID: item.lib, SourcePath: item.path, Title: item.actor, Status: "success", Genres: []string{"Drama"}}, 1, time.Unix(1, 0), []ActorRef{{Name: item.actor, AvatarURL: "fixture-avatar"}})

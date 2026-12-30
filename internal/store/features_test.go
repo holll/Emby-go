@@ -22,7 +22,7 @@ func newFeatureStore(t *testing.T) (*Store, int64) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	lib, err := s.AddLibrary("AV", "/tmp/av")
+	lib, err := s.AddLibrary("AV", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestEnsureFeaturesBackfillsExistingMovies(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.waitFeaturesReady() // 首次 Open 的后台回填先跑完，避免与下面的写入抢锁
-	lib, err := s.AddLibrary("AV", "/tmp/av2")
+	lib, err := s.AddLibrary("AV", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

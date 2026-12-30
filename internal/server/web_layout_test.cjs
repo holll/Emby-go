@@ -669,6 +669,44 @@ test('首页分组：六库紧凑展示、数据表独立边界与服务自然�
   }
 });
 
+test('总览摘要链接、路由标题和刷新时的键盘焦点与实际状态一致', { timeout: 60000 }, async t => {
+  if (!available(t)) return;
+  const { call, evaluate } = await browser(t);
+  const initial = await evaluate(`(async()=>{
+    window.__sessions=[{Id:'a',NowPlayingItem:{Id:'7',Name:'测试会话'},PlayState:{PositionTicks:10000000}}];
+    window.__taskItems=[{id:4,type:'scan',status:'queued',started_at:new Date(Date.now()-61000).toISOString()}];
+    await page('overview');
+    const summary=document.querySelector('.dash-summary');
+    return {values:[...summary.querySelectorAll('strong')].map(n=>n.textContent),
+      urls:[...summary.querySelectorAll('a')].map(a=>a.getAttribute('href')), title:document.title,
+      queue:document.querySelector('[data-task-id="4"] small').textContent};
+  })()`);
+  assert.deepEqual(initial,{values:['42','2','1','1'],urls:['?status=pending#items','#tasks'],title:'总览 · Emby-go',queue:'排队中'});
+  for (const selector of ['[data-session-item="7"]','[data-task-id="4"] [data-task-open]']) {
+    const kept = await evaluate(`(async()=>{
+      document.querySelector('${selector}').focus();
+      __sessions[0].PlayState.PositionTicks+=10000000;
+      if (document.activeElement.hasAttribute('data-task-open')) {
+        __taskItems[0].status='running';
+        __taskItems.unshift({id:5,type:'probe',status:'queued'});
+      }
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise(requestAnimationFrame);
+      return document.activeElement.matches('${selector}');
+    })()`);
+    assert.ok(kept, selector);
+  }
+  await call('Emulation.setDeviceMetricsOverride',{width:320,height:760,deviceScaleFactor:1,mobile:true});
+  const nav = await evaluate(`(async()=>{
+    const tiles=[...document.querySelectorAll('.dash-summary > *')].map(e=>e.getBoundingClientRect());
+    document.querySelector('.dash-summary a[href="#tasks"]').click();
+    for(let i=0;i<60 && document.title!=='任务中心 · Emby-go';i++) await new Promise(requestAnimationFrame);
+    return {columns:new Set(tiles.map(r=>r.left)).size, widths:new Set(tiles.map(r=>r.width)).size,
+      title:document.title, active:[...document.querySelectorAll('#nav [aria-current="page"]')].map(e=>e.dataset.page),errors:__errors};
+  })()`);
+  assert.deepEqual(nav,{columns:2,widths:1,title:'任务中心 · Emby-go',active:['tasks'],errors:[]});
+});
+
 test('概览正在播放：会话卡显示用户与进度，点开进详情，无会话时给出空状态', { timeout: 60000 }, async t => {
   if (!available(t)) return;
   const { call, evaluate } = await browser(t);
@@ -676,14 +714,14 @@ test('概览正在播放：会话卡显示用户与进度，点开进详情，�
   await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   const empty = await evaluate(`(async()=>{await page('overview');await new Promise(r=>setTimeout(r,150));return {text:document.querySelector('#overview-sessions').textContent.trim(),count:document.querySelector('[data-dash="sessions-count"]').textContent};})()`);
   assert.match(empty.text, /当前没有正在播放的会话/);
-  assert.equal(empty.count, '0 个会话');
+  assert.equal(empty.count, '0');
   await evaluate(`window.__sessions=[{Id:'s1',UserName:'alice',PlayState:{PositionTicks:250000000},NowPlayingItem:{Id:'1',Name:'长详情验证',RunTimeTicks:1000000000,ImageTags:{Primary:'tag1'},UserData:{}}}]`);
   const card = await evaluate(`(async()=>{await page('overview');for(let i=0;i<100&&!document.querySelector('[data-session-item]');i++)await new Promise(r=>setTimeout(r,20));
     const button=document.querySelector('[data-session-item]'), bar=button.querySelector('.dash-session-progress i');
     const rendered = document.createElement('template'); rendered.innerHTML = sessionsPanel(__sessions);
     return {count:document.querySelector('[data-dash="sessions-count"]').textContent, title:button.querySelector('strong').textContent,
       detail:button.querySelector('small').textContent, width:bar.style.width, poster:rendered.content.querySelector('img').getAttribute('src'), frame:button.querySelector('.playback-poster').offsetWidth, item:button.dataset.sessionItem};})()`);
-  assert.equal(card.count, '1 个会话');
+  assert.equal(card.count, '1');
   assert.equal(card.title, '长详情验证');
   assert.match(card.detail, /alice · 25% · \d\d:\d\d:\d\d/);
   assert.equal(card.width, '25%');
@@ -1141,7 +1179,7 @@ test('概览运行中任务：显示类型与已运行时长、查看跳任务�
       stops: rows.map(row => !!row.querySelector('[data-task-cancel]')),
       opens: box.querySelectorAll('[data-task-open]').length};
   })()`);
-  assert.equal(shown.count, '2 个进行中'); assert.equal(shown.countRows, 2);
+  assert.equal(shown.count, '2'); assert.equal(shown.countRows, 2);
   assert.deepEqual(shown.labels, ['扫描媒体库', '媒体信息探测']);
   assert.match(shown.elapsed[0], /^已运行 1 分 /); assert.match(shown.elapsed[1], /^已运行 \d+ 秒$/);
   assert.deepEqual(shown.stops, [false, false], '首页保持只读，停止入口留在计划任务页与任务中心');

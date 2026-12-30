@@ -29,6 +29,9 @@ type scanTaskView struct {
 	Error  string `json:"error"`
 	Result *struct {
 		scanner.UpdateReasons
+		Success          int                     `json:"success"`
+		Pending          *int                    `json:"pending"`
+		Skipped          int                     `json:"skipped"`
 		LibraryResults   []scanner.LibraryResult `json:"library_results"`
 		Mode             string                  `json:"mode"`
 		GroupsTotal      int                     `json:"groups_total"`
@@ -74,8 +77,8 @@ func waitScanTask(t *testing.T, ts *httptest.Server, token string, id int64) sca
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		var view scanTaskView
-		if err := json.Unmarshal(raw, &view); err != nil {
-			t.Fatal(err)
+		if err := json.Unmarshal(raw, &view); err != nil || resp.StatusCode != http.StatusOK || view.TaskID != id {
+			t.Fatalf("scan task %d: status=%d err=%v body=%s", id, resp.StatusCode, err, raw)
 		}
 		switch view.Status {
 		case "succeeded", "failed", "skipped":
@@ -86,6 +89,20 @@ func waitScanTask(t *testing.T, ts *httptest.Server, token string, id int64) sca
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// requireScan waits for this submission, without changing either auto-cover setting.
+func requireScan(t *testing.T, ts *httptest.Server, token string) scanTaskView {
+	t.Helper()
+	resp, accepted := submitScan(t, ts, token, "", "")
+	if resp.StatusCode != http.StatusAccepted || accepted.TaskID <= 0 || accepted.Status != "queued" {
+		t.Fatalf("submit scan: %d %+v", resp.StatusCode, accepted)
+	}
+	done := waitScanTask(t, ts, token, accepted.TaskID)
+	if done.Status != "succeeded" || done.Result == nil {
+		t.Fatalf("scan task %d: status=%s error=%s result=%+v", done.TaskID, done.Status, done.Error, done.Result)
+	}
+	return done
 }
 
 func TestIncrementalScanSkipsUnchangedGroupsAndRebuildsOnChange(t *testing.T) {
@@ -221,15 +238,15 @@ func TestEmptyInventoryBlockedUnlessExplicitlyConfirmed(t *testing.T) {
 }
 
 func TestScanStrictParametersBeforeReplay(t *testing.T) {
-	app, ts, token := asyncScanFixture(t)
+	_, ts, token := asyncScanFixture(t)
 	_, first := submitScan(t, ts, token, "", "strict-key")
 	waitScanTask(t, ts, token, first.TaskID)
 	for _, query := range []string{"?library_id=", "?library_id=%20", "?allow_empty_removal=", "?allow_empty_removal=%20", "?library_id=0&library_id=1", "?mode=full&mode=incremental", "?allow_empty_removal=false&allow_empty_removal=true", "?root_marker_path=x&root_marker_path=y", "?root_marker_sha256=x&root_marker_sha256=y", "?library_id=garbage", "?library_id=-1", "?library_id=1.5", "?mode=sideways", "?allow_empty_removal=yes", "?allow_empty_removal=garbage", "?allow_empty_removal=2", "?root_marker_path=marker", "?root_marker_sha256=" + strings.Repeat("a", 64), "?root_marker_path=../marker&root_marker_sha256=" + strings.Repeat("a", 64), "?root_marker_path=marker&root_marker_sha256=bad", "?root_marker_path=&root_marker_sha256="} {
 		if resp, _ := submitScan(t, ts, token, query, "strict-key"); resp.StatusCode != 400 {
 			t.Fatalf("invalid replay %s => %d", query, resp.StatusCode)
 		}
-		if w := translationCall(app, token, "POST", "/api/admin/scan"+query, ""); w.Code != 400 {
-			t.Fatalf("invalid sync %s => %d %s", query, w.Code, w.Body.String())
+		if resp, _ := submitScan(t, ts, token, query, ""); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid scan %s => %d", query, resp.StatusCode)
 		}
 	}
 	if resp, task := submitScan(t, ts, token, "?mode=INCREMENTAL&library_id=0&allow_empty_removal=false", "strict-key"); resp.StatusCode != 202 || task.TaskID != first.TaskID {
@@ -261,7 +278,7 @@ func TestScanRegistryConcurrentDigestValidation(t *testing.T) {
 			if i%2 == 1 {
 				digest = "B"
 			}
-			task, created, err := app.registerScanTask(int64(i+500), "scan", 0, scanner.ScanModeFull, false, digest, "concurrent", time.Now())
+			task, created, err := app.registerScanTask(0, scanner.ScanModeFull, false, digest, "concurrent", time.Now())
 			out <- outcome{task, created, err, digest}
 		}(i)
 	}
@@ -293,18 +310,18 @@ func TestScanRegistryConcurrentDigestValidation(t *testing.T) {
 	if createdCount != 1 || conflicts != n/2 || replayed != n/2-1 {
 		t.Fatalf("created=%d conflict=%d replay=%d", createdCount, conflicts, replayed)
 	}
-	if !app.beginScan(1, winner, scanner.ScanModeFull) {
+	if !app.beginScanFor(1, winner, scanner.ScanModeFull, 0) {
 		t.Fatal("claim scan")
 	}
 	defer app.endScan(nil)
 	original, _ := app.scanTaskByID(winner)
-	if replay, created, err := app.registerScanTask(900, "scan", 0, scanner.ScanModeFull, false, original.IdemDigest, "concurrent", time.Now()); err != nil || created || replay.ID != winner {
+	if replay, created, err := app.registerScanTask(0, scanner.ScanModeFull, false, original.IdemDigest, "concurrent", time.Now()); err != nil || created || replay.ID != winner {
 		t.Fatalf("locked busy replay %+v %v %v", replay, created, err)
 	}
 }
 
 func TestScanConcurrentHTTPReplayReturnsOneTask(t *testing.T) {
-	_, ts, token := asyncScanFixture(t)
+	app, ts, token := asyncScanFixture(t)
 	type response struct {
 		status int
 		task   scanTaskView
@@ -349,15 +366,28 @@ func TestScanConcurrentHTTPReplayReturnsOneTask(t *testing.T) {
 		}
 	}
 	waitScanTask(t, ts, token, taskID)
+	rows, err := app.db.ListTaskRecords(count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Type == "scan" && row.ID != taskID {
+			t.Fatalf("幂等重放产生额外扫描记录：%+v", row)
+		}
+	}
 }
 
 func TestScanPartialFailureAndUnchangedCache(t *testing.T) {
 	app, ts, token := asyncScanFixture(t)
 	libs, _ := app.db.Libraries()
-	if _, err := app.db.AddLibrary("Unavailable", filepath.Join(t.TempDir(), "missing")); err != nil {
+	missing := t.TempDir()
+	if _, err := app.db.AddLibrary("Unavailable", missing); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.db.AddLibrary("Not attempted", filepath.Join(t.TempDir(), "later")); err != nil {
+	if _, err := app.db.AddLibrary("Not attempted", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(missing); err != nil {
 		t.Fatal(err)
 	}
 	app.cache.Set("scan-test-sentinel", []byte("old"), time.Hour)

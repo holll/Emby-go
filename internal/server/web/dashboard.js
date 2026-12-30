@@ -4,13 +4,18 @@
 (function (global) {
   const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const finite = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-  const count = value => finite(value) ? new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 }).format(value) : '—';
-  const decimal = value => finite(value) ? new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 }).format(value) : '—';
+  // 轮询快照中的整张分钟表共用格式器，避免每个单元格都重新解析区域设置。
+  const integers = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 });
+  const decimals = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
+  const axis = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 });
+  const clockTime = new Intl.DateTimeFormat('zh-CN', { timeStyle: 'medium', hour12: false });
+  const count = value => finite(value) ? integers.format(value) : '—';
+  const decimal = value => finite(value) ? decimals.format(value) : '—';
   const latency = (value, overflow) => overflow === true ? '>60,000' : decimal(value);
   const clock = value => {
     if (typeof value !== 'string' || !value) return '—';
     const date = new Date(value);
-    return Number.isFinite(date.getTime()) ? date.toLocaleTimeString('zh-CN', { hour12: false }) : '—';
+    return Number.isFinite(date.getTime()) ? clockTime.format(date) : '—';
   };
   const duration = value => {
     if (!finite(value)) return '—';
@@ -36,7 +41,7 @@
     const max = Math.max(1, ...values), left = 46, top = 20, width = size - 66, height = 154;
     const x = index => left + index / Math.max(1, points.length - 1) * width;
     const y = value => top + height - value / max * height;
-    const grid = (size < 400 ? [0, 1] : [0, 0.5, 1]).map(ratio => `<line class="dash-gridline" x1="${left}" x2="${left + width}" y1="${y(max * ratio)}" y2="${y(max * ratio)}"/><text class="dash-axis" x="${left - 8}" y="${y(max * ratio) + 4}" text-anchor="end">${escape(new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 }).format(max * ratio))}</text>`).join('');
+    const grid = (size < 400 ? [0, 1] : [0, 0.5, 1]).map(ratio => `<line class="dash-gridline" x1="${left}" x2="${left + width}" y1="${y(max * ratio)}" y2="${y(max * ratio)}"/><text class="dash-axis" x="${left - 8}" y="${y(max * ratio) + 4}" text-anchor="end">${escape(axis.format(max * ratio))}</text>`).join('');
     const paths = lines.map(line => {
       const valid = points.map(point => point.observed && finite(point[line.key]));
       let drawing = false;
@@ -54,28 +59,34 @@
   function mountDashboard(host, options) {
     const { apiRequest, isCurrent } = options;
     let active = true, paused = false, wide = false, fullscreenPending = false, reading = false, timer = null, request = null, cancelDeadline = null, serial = 0, minutes = 15, snapshot = null, failures = 0;
-    let mediaSnapshot = null, mediaInstance = null;
+    let mediaSnapshot = null, mediaInstance = null, mediaWarning = '';
     const doc = host.ownerDocument || global.document;
     host.innerHTML = `<section id="overview-dashboard" class="dashboard" aria-label="运行监控首页" aria-live="off">
-      <div class="dash-statusbar dash-section-head">
-        <p class="dash-live-counts"><span>播放 <strong data-dash="sessions-count">—</strong></span><span>任务 <strong data-dash="tasks-count">—</strong></span></p>
-        <button type="button" class="btn" data-dash="wide" aria-pressed="false">大屏视图</button>
-        <p class="dash-feedback" data-dash="feedback" role="status" aria-live="polite"></p>
+      <div class="dash-summary">
+        <div><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v16M8 4v16M13 6v14M17 4l4 16"/></svg>影片总数</span><strong data-dash="total-count">—</strong></div>
+        <a href="?status=pending#items"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13l3-9h12l3 9v7H3zm0 0h5l2 3h4l2-3h5"/></svg>待处理</span><strong data-dash="pending-count">—</strong></a>
+        <div><span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-6-13 5 3-5 3z"/></svg>播放会话</span><strong data-dash="sessions-count">—</strong></div>
+        <a href="#tasks"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>活跃任务</span><strong data-dash="tasks-count">—</strong></a>
       </div>
-      <div class="dash-tabs" role="tablist" aria-label="总览分区" data-dash="tabs">
-        ${[['live', '现场'], ['media', '媒体'], ['trends', '趋势'], ['services', '服务']].map(([key, label], index) => `<button type="button" role="tab" id="dash-tab-${key}" aria-controls="dash-panel-${key}" aria-selected="${index === 0}" tabindex="${index === 0 ? 0 : -1}">${label}</button>`).join('')}
+      <p class="dash-summary-note" data-dash="summary-note" role="status"></p>
+      <div class="dash-statusbar">
+        <div class="dash-tabs" role="tablist" aria-label="总览分区" data-dash="tabs">
+          ${[['live', '现场'], ['media', '媒体'], ['trends', '趋势'], ['services', '服务']].map(([key, label], index) => `<button type="button" role="tab" id="dash-tab-${key}" aria-controls="dash-panel-${key}" aria-selected="${index === 0}" tabindex="${index === 0 ? 0 : -1}">${label}</button>`).join('')}
+        </div>
+        <button type="button" class="btn dash-wide" data-dash="wide" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg><span data-dash="wide-label">大屏视图</span></button>
       </div>
+      <p class="dash-feedback" data-dash="feedback" role="status" aria-live="polite"></p>
       <div class="dash-panel dash-live" id="dash-panel-live" role="tabpanel" aria-labelledby="dash-tab-live" tabindex="0">
       <section class="dash-card" aria-labelledby="overview-sessions-title">
-        <div class="dash-panel-head"><h2 id="overview-sessions-title">正在播放</h2></div>
+        <div class="dash-panel-head"><h2 id="overview-sessions-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l13-8z"/></svg>正在播放</h2></div>
         <div id="overview-sessions" aria-live="polite">正在读取播放会话…</div>
       </section>
       <section class="dash-card" aria-labelledby="overview-tasks-title">
-        <div class="dash-panel-head"><h2 id="overview-tasks-title">运行中的任务</h2></div>
+        <div class="dash-panel-head"><h2 id="overview-tasks-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h9M4 18h7m3-2 2 2 5-6"/></svg>运行与排队</h2></div>
         <div id="overview-tasks" aria-live="polite">正在读取任务…</div>
       </section>
       <section class="dash-card dash-full" aria-labelledby="overview-activity-title">
-        <div class="dash-panel-head"><h2 id="overview-activity-title">最近活动</h2><a href="#activity">全部记录 →</a></div>
+        <div class="dash-panel-head"><h2 id="overview-activity-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l3 2"/></svg>最近活动</h2><a href="#activity">全部记录 →</a></div>
         <div id="overview-activity" aria-live="polite">正在读取播放记录…</div>
         <details id="overview-activity-disclosure" class="dash-disclosure" hidden><summary>展开更多活动</summary><div id="overview-activity-more"></div></details>
       </section>
@@ -109,14 +120,18 @@
       <div id="overview-service-cards" class="dash-service-cards"></div>
       <section class="dash-card dash-full dash-runtime-card" aria-labelledby="dash-runtime-title"><div class="dash-panel-head"><h2 id="dash-runtime-title">Go 运行时</h2><span data-dash="uptime">—</span></div><dl class="dash-runtime" data-dash="runtime"><div><dt>运行指标</dt><dd>—</dd></div></dl></section>
       </div>
-      <footer class="dash-card dash-full dash-footer"><nav aria-label="监控快捷入口"><a href="#libraries">媒体库</a><a href="#scrape">刮削</a><a href="#translate">独立翻译</a><a href="#logs">运行日志</a><a href="#settings">服务设置</a><a href="#scheduled">计划与执行记录 →</a></nav></footer>
+      <footer class="dash-full dash-footer"><nav aria-label="监控快捷入口"><a href="#libraries">媒体库</a><a href="#scrape">媒体入库</a><a href="#logs">运行日志</a><a href="#settings">服务设置</a><a href="#scheduled">计划与执行记录 →</a></nav></footer>
     </section>`;
     const root = host.querySelector('.dashboard');
     const node = name => root.querySelector(`[data-dash="${name}"]`);
     const text = (name, value) => { const target = node(name); if (target.textContent !== String(value)) target.textContent = String(value); };
     const html = (name, value) => { const target = node(name); if (target.innerHTML !== value) target.innerHTML = value; };
     const current = () => active && host.isConnected && isCurrent();
-    const status = (value, stale = true) => { text('state', value); root.classList.toggle('is-stale', stale); };
+    const status = (value, stale = true) => {
+      text('state', value);
+      root.classList.toggle('is-stale', stale);
+      text('summary-note', stale ? `媒体统计：${value}` : mediaWarning);
+    };
     const tablist = node('tabs');
     const tabs = [...root.querySelectorAll('[role="tab"]')];
     const setTabStop = target => tabs.forEach(tab => { tab.tabIndex = tab === target ? 0 : -1; });
@@ -163,6 +178,8 @@
       const completeMedia = media && ['success', 'manual', 'pending', 'total', 'libraries'].every(key => finite(media[key]));
       const staleMedia = !completeMedia || media.available === false || media.stale === true;
       if (completeMedia) mediaSnapshot = media;
+      text('total-count', count(mediaSnapshot?.total));
+      text('pending-count', count(mediaSnapshot?.pending));
       if (mediaSnapshot) {
         html('media', [['success', '已刮削'], ['manual', '手动录入'], ['pending', '待处理'], ['libraries', '媒体库']].map(([key, label]) => `<div><strong>${count(mediaSnapshot[key])}</strong><span>${label}</span></div>`).join(''));
         text('media-updated', `${staleMedia ? '摘要已过期 · 保留上次数据 · ' : ''}共 ${count(mediaSnapshot.total)} 部 · 摘要 ${clock(mediaSnapshot.updated_at)} · 最多缓存 15 秒`);
@@ -170,6 +187,7 @@
         html('media', '<p class="dash-note">暂无可用媒体摘要</p>');
         text('media-updated', '媒体摘要读取失败；请求统计与 Go 运行时仍独立更新，不将未知计数显示为零。');
       }
+      mediaWarning = !staleMedia ? '' : mediaSnapshot ? '媒体统计已过期，显示上次数据。' : '媒体统计暂不可用。';
       node('media-updated').classList.toggle('dash-warning', staleMedia);
       text('uptime', `运行 ${duration(data.runtime.uptime_seconds)}`);
       html('runtime', [['Goroutines', count(data.runtime.goroutines)], ['Go 堆使用', `${decimal(data.runtime.heap_inuse_bytes / 1048576)} MiB`], ['Go 向系统申请', `${decimal(data.runtime.go_sys_bytes / 1048576)} MiB`], ['GC 次数', count(data.runtime.num_gc)]].map(([key, value]) => `<div><dt>${key}</dt><dd>${value}</dd></div>`).join(''));
@@ -214,8 +232,9 @@
     const onVisibility = () => {
       if (!current()) { stop(); return; }
       cancelRead();
+      if (paused) return;
       if (doc.hidden) status('页面在后台 · 已停止读取');
-      else if (!paused) void read(false);
+      else void read(false);
     };
     function leaveFullscreen() {
       if (doc.fullscreenElement === root && typeof doc.exitFullscreen === 'function') Promise.resolve(doc.exitFullscreen()).catch(() => {});
@@ -223,7 +242,7 @@
     function setWide(value) {
       wide = value;
       root.classList.toggle('is-wide', value); doc.body.classList.toggle('dashboard-wide', value);
-      node('wide').setAttribute('aria-pressed', String(value)); text('wide', value ? '退出大屏' : '大屏视图');
+      node('wide').setAttribute('aria-pressed', String(value)); text('wide-label', value ? '退出大屏' : '大屏视图');
       if (!value) { text('feedback', ''); leaveFullscreen(); }
     }
     const onFullscreen = () => { if (wide && !doc.fullscreenElement && !fullscreenPending) setWide(false); };

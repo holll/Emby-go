@@ -1,17 +1,17 @@
 package server
 
 import (
-	"emby-go/internal/store"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
-
-	"path/filepath"
 	"time"
 
 	"emby-go/internal/cache"
 	"emby-go/internal/config"
+	"emby-go/internal/store"
 )
 
 // 凭据有效但账户已删除时必须 401，不能借用 administrators 旧行或空库管理员身份。
@@ -52,12 +52,21 @@ func TestAuthDoesNotFallBackToLegacyAdministratorPassword(t *testing.T) {
 	if err := initializeFixtureAdministrator(t, a, "admin", "old-password-123"); err != nil {
 		t.Fatal(err)
 	}
-	u, err := a.db.UserByID(1)
+	fixture, err := sql.Open("sqlite", a.cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := updateFixtureUser(t, a, u.ID, store.AdminUserUpdate{Password: new("new-password-456")}); err != nil {
+	defer fixture.Close()
+	if _, err := fixture.Exec(`INSERT INTO administrators(id,username,password_hash,created_at)
+		SELECT id,name,password_hash,created_at FROM users WHERE id=1`); err != nil {
 		t.Fatal(err)
+	}
+	if err := updateFixtureUser(t, a, 1, store.AdminUserUpdate{Password: new("new-password-456")}); err != nil {
+		t.Fatal(err)
+	}
+	var oldRows int
+	if err := fixture.QueryRow(`SELECT COUNT(*) FROM administrators a JOIN users u ON u.id=a.id WHERE a.id=1 AND a.password_hash<>u.password_hash`).Scan(&oldRows); err != nil || oldRows != 1 {
+		t.Fatalf("expected a retained legacy password: rows=%d err=%v", oldRows, err)
 	}
 	login := func(pw string) int {
 		body := `{"Username":"admin","Pw":"` + pw + `"}`

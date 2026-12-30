@@ -525,9 +525,7 @@ func TestScrapeFailureReleasesNFOGate(t *testing.T) {
 	}
 
 	// 关键断言：通道已释放，扫库能正常启动（不会被「刮削正在进行中」挡住）。
-	if resp, raw := embyRaw(t, ts, "POST", "/api/admin/scan", token, ""); resp.StatusCode != http.StatusOK {
-		t.Fatalf("刮削结束后扫库应可启动，得到 %d %s", resp.StatusCode, raw)
-	}
+	requireScan(t, ts, token)
 	if app.nfoBusyOwner() != "" {
 		t.Errorf("任务结束后 NFO 通道应空闲，当前占用者=%q", app.nfoBusyOwner())
 	}

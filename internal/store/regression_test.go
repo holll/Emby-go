@@ -37,7 +37,7 @@ func TestCacheNamespacePersistsAndIsolatesDatabases(t *testing.T) {
 	}
 }
 
-func TestAddLibraryConflictReturnsOwnID(t *testing.T) {
+func TestUpdateLibraryReturnsOwnID(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -45,14 +45,14 @@ func TestAddLibraryConflictReturnsOwnID(t *testing.T) {
 	defer s.Close()
 	s.waitFeaturesReady()
 	s.db.SetMaxOpenConns(1)
-	a, err := s.AddLibrary("A", "/a")
+	a, err := s.AddLibrary("A", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddLibrary("B", "/b"); err != nil {
+	if _, err := s.AddLibrary("B", t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	updated, err := s.AddLibrary("A2", "/a")
+	updated, err := s.UpdateLibrary(a.ID, "A2", a.Paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestPendingStatusFiltersCoverAllHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	lib, err := s.AddLibrary("L", "/library")
+	lib, err := s.AddLibrary("L", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

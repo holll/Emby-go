@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-const manualIndexSource = "/fixture/delete/victim.strm"
 const manualIndexNFO = "/fixture/delete/edited.nfo"
 
 // Keep every movie column (including future additions), actor, relation, feature,
@@ -79,7 +78,7 @@ func TestMarkIndexedManualSuccessPreservesIndexAndRepeatedPath(t *testing.T) {
 	for attempt := range 2 {
 		before := indexedDeleteVersions(t, f)
 		started := time.Now()
-		if err := f.s.MarkIndexedManual(manualIndexSource, manualIndexNFO); err != nil {
+		if err := f.s.MarkIndexedManual(f.victimPath, manualIndexNFO); err != nil {
 			t.Fatal(err)
 		}
 		assertManualIndexSaved(t, f, started)
@@ -105,7 +104,7 @@ func TestMarkIndexedManualActualLibraryVersionDomains(t *testing.T) {
 			}
 			before := indexedDeleteVersions(t, f)
 			zeroBefore := storedVersion(t, f.s, "lib:0:version")
-			if err := f.s.MarkIndexedManual(manualIndexSource, manualIndexNFO); err != nil {
+			if err := f.s.MarkIndexedManual(f.victimPath, manualIndexNFO); err != nil {
 				t.Fatal(err)
 			}
 			assertIndexedDeleteVersions(t, f, before, true)
@@ -179,7 +178,7 @@ func TestMarkIndexedManualTriggerRollbackAndRetry(t *testing.T) {
 			if _, err := f.s.db.Exec("CREATE TRIGGER fail_manual " + clause + " BEGIN SELECT RAISE(ABORT,'fixture-manual-failure'); END"); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.MarkIndexedManual(manualIndexSource, manualIndexNFO); err == nil || !strings.Contains(err.Error(), "fixture-manual-failure") {
+			if err := f.s.MarkIndexedManual(f.victimPath, manualIndexNFO); err == nil || !strings.Contains(err.Error(), "fixture-manual-failure") {
 				t.Fatalf("expected %s failure: %v", fault.name, err)
 			}
 			if after := indexSnapshot(t, f.s); after != before {
@@ -189,7 +188,7 @@ func TestMarkIndexedManualTriggerRollbackAndRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			started := time.Now()
-			if err := f.s.MarkIndexedManual(manualIndexSource, manualIndexNFO); err != nil {
+			if err := f.s.MarkIndexedManual(f.victimPath, manualIndexNFO); err != nil {
 				t.Fatalf("retry: %v", err)
 			}
 			assertManualIndexSaved(t, f, started)
@@ -213,7 +212,7 @@ CREATE TRIGGER fail_manual_commit AFTER UPDATE ON movies
 BEGIN INSERT INTO fixture_manual_child(parent_id) VALUES(999); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.MarkIndexedManual(manualIndexSource, manualIndexNFO); err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
+	if err := f.s.MarkIndexedManual(f.victimPath, manualIndexNFO); err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
 		t.Fatalf("expected real deferred COMMIT rejection: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -245,7 +244,7 @@ BEGIN INSERT INTO fixture_manual_child(parent_id) VALUES(999); END`); err != nil
 		t.Fatal(err)
 	}
 	started := time.Now()
-	if err := f.s.MarkIndexedManual(manualIndexSource, manualIndexNFO); err != nil {
+	if err := f.s.MarkIndexedManual(f.victimPath, manualIndexNFO); err != nil {
 		t.Fatalf("retry after COMMIT failure: %v", err)
 	}
 	assertManualIndexSaved(t, f, started)
@@ -260,7 +259,7 @@ func TestMarkIndexedManualPreservesProtectedMetadata(t *testing.T) {
 	versions := indexedDeleteVersions(t, f)
 	protected := manualIndexProtectedSnapshot(t, f)
 	started := time.Now()
-	if err := f.s.MarkIndexedManual(manualIndexSource, manualIndexNFO); err != nil {
+	if err := f.s.MarkIndexedManual(f.victimPath, manualIndexNFO); err != nil {
 		t.Fatal(err)
 	}
 	assertManualIndexSaved(t, f, started)

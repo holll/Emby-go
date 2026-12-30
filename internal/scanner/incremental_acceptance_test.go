@@ -104,7 +104,7 @@ func TestIncrementalNFOSameStatAndLazyDecode(t *testing.T) {
 			t.Fatal("snapshot phase decoded NFO")
 		}
 		for _, input := range inputs.nfos {
-			if input.meta.Title != "" {
+			if input.meta != nil {
 				t.Fatal("snapshot phase parsed NFO")
 			}
 		}

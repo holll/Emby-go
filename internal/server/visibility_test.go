@@ -25,9 +25,7 @@ func TestUserLibraryVisibilityEnforced(t *testing.T) {
 	if status, raw := embyDo(t, ts, http.MethodPost, "/api/admin/libraries", adminToken, `{"Name":"Second","Path":"`+secondRoot+`"}`); status != http.StatusOK && status != http.StatusCreated {
 		t.Fatalf("添加第二个库失败: %d %s", status, raw)
 	}
-	if status, raw := embyDo(t, ts, http.MethodPost, "/api/admin/scan", adminToken, ""); status != http.StatusOK {
-		t.Fatalf("扫描失败: %d %s", status, raw)
-	}
+	requireScan(t, ts, adminToken)
 
 	// 创建 viewer，暂不授权。
 	if status, raw := embyDo(t, ts, http.MethodPost, "/api/admin/users", adminToken, `{"name":"visitor","password":"visitor-pass-1","is_admin":false,"library_ids":[]}`); status != http.StatusCreated {

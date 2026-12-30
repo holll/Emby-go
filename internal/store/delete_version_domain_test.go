@@ -35,14 +35,12 @@ func TestDeleteIndexedVersionDomainsIncludeRealZeroLibrary(t *testing.T) {
 			if got := storedVersion(t, s, "lib:0:version"); got != wantZero {
 				t.Fatalf("lib0=%s want=%s (zero must not be a sentinel or double bumped)", got, wantZero)
 			}
-			wantActual := "2"
-			if zero {
-				wantActual = "3"
-			}
+			// 实际库均有一次建库或显式初始化，再加一次索引与一次删除。
+			const wantActual = "3"
 			if got := storedVersion(t, s, fmt.Sprintf("lib:%d:version", libraryID)); got != wantActual {
 				t.Fatalf("actual library version=%s want=%s", got, wantActual)
 			}
-			if got := storedVersion(t, s, "g:version"); got != "3" || s.Version("g:version") != got {
+			if got := storedVersion(t, s, "g:version"); got != "4" || s.Version("g:version") != got {
 				t.Fatalf("global=%s mirror=%s", got, s.Version("g:version"))
 			}
 		})

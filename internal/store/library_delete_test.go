@@ -142,12 +142,15 @@ func TestDeleteIndexedLibrarySuccessAndMissing(t *testing.T) {
 
 func TestDeleteIndexedLibraryEmpty(t *testing.T) {
 	f := newIndexedDeleteFixture(t)
-	lib, err := f.s.AddLibrary("Empty", "/fixture/empty")
+	lib, err := f.s.AddLibrary("Empty", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.lib = lib.ID
-	// An empty library has never been indexed and has no version key yet.
+	// 模拟缺版本键的历史空库，删除时仍须从 0 正确递增。
+	if _, err := f.s.db.Exec("DELETE FROM kv WHERE key=?", fmt.Sprintf("lib:%d:version", f.lib)); err != nil {
+		t.Fatal(err)
+	}
 	if n := indexedDeleteCount(t, f.s, "SELECT COUNT(*) FROM kv WHERE key=?", fmt.Sprintf("lib:%d:version", f.lib)); n != 0 {
 		t.Fatal("empty fixture unexpectedly has a version")
 	}

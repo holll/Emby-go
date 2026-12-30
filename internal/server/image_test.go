@@ -87,9 +87,7 @@ func TestImageHeadersThumbnailAnd304(t *testing.T) {
 	if resp, _ := call("POST", "/api/admin/libraries", auth.AccessToken, libBody); resp.StatusCode != http.StatusOK {
 		t.Fatalf("add library: %d", resp.StatusCode)
 	}
-	if resp, raw := call("POST", "/api/admin/scan", auth.AccessToken, ""); resp.StatusCode != http.StatusOK {
-		t.Fatalf("scan: %d %s", resp.StatusCode, raw)
-	}
+	requireScan(t, ts, auth.AccessToken)
 	id, err := app.db.MovieIDByPath(filepath.Join(root, "ABF-018.strm"))
 	if err != nil || id == 0 {
 		t.Fatalf("取影片 id 失败: %d %v", id, err)

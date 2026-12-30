@@ -73,9 +73,7 @@ func TestCollectionMinMoviesThreshold(t *testing.T) {
 	if resp, _ := call("POST", "/api/admin/libraries", auth.AccessToken, libBody); resp.StatusCode != http.StatusOK {
 		t.Fatalf("add library: %d", resp.StatusCode)
 	}
-	if resp, raw := call("POST", "/api/admin/scan", auth.AccessToken, ""); resp.StatusCode != http.StatusOK {
-		t.Fatalf("scan: %d %s", resp.StatusCode, raw)
-	}
+	requireScan(t, ts, auth.AccessToken)
 
 	get := func(path string) (int, map[string]any) {
 		resp, raw := call("GET", path, auth.AccessToken, "")

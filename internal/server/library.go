@@ -87,7 +87,8 @@ func (a *App) entityPosterPath(kind, name string) string {
 	if raw, ok := a.imgMeta.Get(key); ok {
 		return string(raw)
 	}
-	p, err := a.db.EntityPoster(kind, name, 0, "")
+	// 仅匿名图片字节走全库范围，授权元信息按可见库另查。
+	p, err := a.db.EntityPosterVisible(kind, name, 0, nil, "")
 	if err != nil {
 		p = ""
 	}
@@ -636,21 +637,8 @@ func (a *App) counts(c *gin.Context) {
 	})
 }
 
-// genres 处理 GET /Genres（库内流派实体列表，可按媒体库/合集范围过滤）。
-func (a *App) genres(c *gin.Context) {
-	if !a.validQueryUser(c) {
-		return
-	}
-	libraryID, collection, ok := parseParentScope(c.Query("ParentId"))
-	if !ok {
-		a.emptyItems(c)
-		return
-	}
-	a.entityBrowse(c, "Genre", libraryID, collection)
-}
-
-// tags / studios / persons 复用实体聚合：文档这三个端点与 /Genres 同源，
-// 只是实体类型不同（Tag/Studio/Person），返回 QueryResult_BaseItemDto。
+// 四种实体列表共用用户和父级范围校验。
+func (a *App) genres(c *gin.Context)     { a.entityEndpoint(c, "Genre") }
 func (a *App) tagList(c *gin.Context)    { a.entityEndpoint(c, "Tag") }
 func (a *App) studioList(c *gin.Context) { a.entityEndpoint(c, "Studio") }
 func (a *App) personList(c *gin.Context) { a.entityEndpoint(c, "Person") }

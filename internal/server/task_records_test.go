@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,13 +13,39 @@ import (
 	"emby-go/internal/store"
 )
 
+func TestAsyncScanWritesOneRecordPerStage(t *testing.T) {
+	app, ts, token := asyncScanFixture(t)
+	db, err := sql.Open("sqlite", app.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE transitions(id INTEGER, status TEXT, has_result INTEGER);
+		CREATE TRIGGER scan_insert AFTER INSERT ON task_records BEGIN
+			INSERT INTO transitions VALUES (NEW.id, NEW.status, NEW.result_json <> ''); END;
+		CREATE TRIGGER scan_update AFTER UPDATE ON task_records BEGIN
+			INSERT INTO transitions VALUES (NEW.id, NEW.status, NEW.result_json <> ''); END;`); err != nil {
+		t.Fatal(err)
+	}
+	done := requireScan(t, ts, token)
+	var states string
+	if err := db.QueryRow(`SELECT group_concat(status || ':' || has_result, ',' ORDER BY rowid)
+		FROM transitions WHERE id=?`, done.TaskID).Scan(&states); err != nil {
+		t.Fatal(err)
+	}
+	if states != "queued:0,running:0,succeeded:1" {
+		t.Fatalf("unexpected scan writes: %s", states)
+	}
+}
+
 // N-02：登记即落库（202 前可靠写入），执行、完成、重启中断都有可查摘要。
 func TestScanTaskRecordLifecycle(t *testing.T) {
 	app, _, _ := asyncScanFixture(t)
-	id := app.startTask("scan")
-	if _, _, err := app.registerScanTask(id, "scan", 7, scanner.ScanModeFull, false, "digest", "", time.Now()); err != nil {
+	registered, _, err := app.registerScanTask(7, scanner.ScanModeFull, false, "digest", "", time.Now())
+	if err != nil {
 		t.Fatal(err)
 	}
+	id := registered.ID
 	rec, ok, err := app.db.TaskRecordByID(id)
 	if err != nil || !ok {
 		t.Fatalf("record after register: ok=%v err=%v", ok, err)
@@ -109,10 +136,11 @@ func TestTaskCenterFallsBackToRecordsAfterRestart(t *testing.T) {
 // 任务中心页面要显示执行结果摘要：列表把内存任务的 result 回填，且不暴露原始 result_json。
 func TestTaskListIncludesResultSummary(t *testing.T) {
 	app, ts, token := asyncScanFixture(t)
-	id := app.startTask("scan")
-	if _, _, err := app.registerScanTask(id, "scan", 7, scanner.ScanModeFull, false, "digest", "", time.Now()); err != nil {
+	registered, _, err := app.registerScanTask(7, scanner.ScanModeFull, false, "digest", "", time.Now())
+	if err != nil {
 		t.Fatal(err)
 	}
+	id := registered.ID
 	app.finishScanTask(id, "succeeded", &scanner.Result{Added: 2, Updated: 1}, nil)
 
 	resp, body := embyRaw(t, ts, http.MethodGet, "/api/admin/tasks", token, "")
@@ -129,6 +157,9 @@ func TestTaskListIncludesResultSummary(t *testing.T) {
 		var gotID int64
 		if err := json.Unmarshal(item["id"], &gotID); err != nil || gotID != id {
 			continue
+		}
+		if string(item["status"]) != `"success"` {
+			t.Fatalf("实时任务状态 = %s", item["status"])
 		}
 		var result scanner.Result
 		if err := json.Unmarshal(item["result"], &result); err != nil {

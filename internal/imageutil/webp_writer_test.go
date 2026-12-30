@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -45,5 +46,21 @@ func TestEncodeWebPToMatchesPathAndPropagatesErrors(t *testing.T) {
 	sentinel := errors.New("fixture writer rejected bytes")
 	if err = EncodeWebPTo(bytes.NewReader(src.Bytes()), failingWebPWriter{sentinel}); err == nil {
 		t.Fatal("writer error ignored")
+	}
+}
+
+func TestEncodeWebPToSharedDecodeBounds(t *testing.T) {
+	originalConfig, originalDecode := decodeImageConfig, decodeImage
+	t.Cleanup(func() { decodeImageConfig, decodeImage = originalConfig, originalDecode })
+	decodeImageConfig = func(io.Reader) (image.Config, string, error) {
+		return image.Config{Width: 10_000, Height: 10_000}, "png", nil
+	}
+	decodeImage = func(io.Reader) (image.Image, string, error) {
+		t.Fatal("oversized image reached full decode")
+		return nil, "", nil
+	}
+	var dst bytes.Buffer
+	if err := EncodeWebPTo(bytes.NewReader(nil), &dst); !errors.Is(err, errImageTooLarge) || dst.Len() != 0 {
+		t.Fatalf("oversized input: %v, bytes=%d", err, dst.Len())
 	}
 }

@@ -15,6 +15,82 @@ import (
 	"emby-go/internal/store"
 )
 
+func TestBonusVersionEmbyAPI(t *testing.T) {
+	root := t.TempDir()
+	const code = "ABC-175"
+	dir := filepath.Join(root, code)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mainPath := filepath.Join(dir, code+".strm")
+	bonusPath := filepath.Join(dir, code+"V.strm")
+	otherPath := filepath.Join(dir, code+"-V.strm")
+	const mainURL = "https://fixture.invalid/main.mp4"
+	const bonusURL = "https://fixture.invalid/bonus.mkv"
+	writeFile(t, mainPath, mainURL+"\n")
+	writeFile(t, filepath.Join(dir, code+".nfo"), `<movie><title>Bonus version fixture</title></movie>`)
+	a, ts, token := newProbeTestApp(t, root)
+	movieID, err := a.db.MovieIDByPath(mainPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strconv.FormatInt(movieID, 10)
+	lib := onlyLibrary(t, a)
+	rescan := func() {
+		t.Helper()
+		result, err := scanner.ScanWithOptions(t.Context(), a.db, lib, scanner.ScanOptions{Mode: scanner.ScanModeIncremental}, nil)
+		if err != nil || result.Incomplete {
+			t.Fatalf("incremental scan: %+v, %v", result, err)
+		}
+	}
+	getSources := func(path string) []struct{ Id, Name, Path string } {
+		t.Helper()
+		resp, raw := embyRaw(t, ts, http.MethodGet, path, token, "")
+		var info struct {
+			MediaSources []struct{ Id, Name, Path string }
+		}
+		if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &info) != nil {
+			t.Fatalf("PlaybackInfo: %d %s", resp.StatusCode, raw)
+		}
+		return info.MediaSources
+	}
+	writeFile(t, bonusPath, bonusURL+"\n")
+	writeFile(t, otherPath, "https://fixture.invalid/other.mp4\n")
+	rescan()
+	movie, err := a.db.Movie(movieID)
+	if err != nil || movie.SourcePath != mainPath || len(movie.VersionTags) != 0 {
+		t.Fatalf("bonus changed the existing default or added a film tag: %+v, %v", movie, err)
+	}
+	if otherID, err := a.db.MovieIDByPath(otherPath); err != nil || otherID == movieID {
+		t.Fatalf("dashed V must remain independent: id=%d, %v", otherID, err)
+	}
+	if _, err := a.db.MovieIDByPath(bonusPath); !store.NotFound(err) {
+		t.Fatalf("bonus must not be indexed separately: %v", err)
+	}
+	playback := "/emby/Items/" + id + "/PlaybackInfo"
+	sources := getSources(playback)
+	bonusID := alternateMediaSourceID(bonusPath)
+	if len(sources) != 2 || sources[0].Path != mainPath || sources[0].Id != "mediasource_"+id || sources[1].Path != bonusPath || sources[1].Name != "特典版" || sources[1].Id != bonusID {
+		t.Fatalf("unexpected playback sources: %+v", sources)
+	}
+	for _, prefix := range []string{"", "/emby"} {
+		stream := prefix + "/Videos/" + id + "/stream"
+		for _, tc := range []struct{ query, upstream string }{{"", mainURL}, {"?MediaSourceId=" + bonusID, bonusURL}} {
+			r := translationCall(a, token, http.MethodGet, stream+tc.query, "")
+			if r.Code != http.StatusFound || r.Header().Get("Location") != tc.upstream {
+				t.Fatalf("%s%s = %d %q, want 302 %s", stream, tc.query, r.Code, r.Header().Get("Location"), tc.upstream)
+			}
+		}
+	}
+	if err := os.Remove(mainPath); err != nil {
+		t.Fatal(err)
+	}
+	rescan()
+	if got := getSources(playback); len(got) != 1 || got[0] != sources[1] {
+		t.Fatalf("promotion changed the bonus source or item identity: %+v", got)
+	}
+}
+
 func TestAlternateVersionsEmbyAPI(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "ABC-123")
@@ -93,7 +169,7 @@ func TestAlternateVersionsEmbyAPI(t *testing.T) {
 		}
 		return playback.MediaSources
 	}
-	if sources := getPlayback(http.MethodGet, playbackPath, "", http.StatusOK); len(sources) != 1 || sources[0].ID != baseID {
+	if sources := getPlayback(http.MethodGet, playbackPath, "", http.StatusOK); len(sources) != 1 || sources[0].ID != baseID || sources[0].Name != "原版" {
 		t.Fatalf("unexpected single-version response: %+v", sources)
 	}
 	if r := translationCall(a, token, http.MethodPost, "/emby/Users/1/FavoriteItems/"+id, ""); r.Code != http.StatusOK {
@@ -107,7 +183,7 @@ func TestAlternateVersionsEmbyAPI(t *testing.T) {
 	writeFile(t, uPath, uURL+"\n")
 	rescan()
 	sources := getPlayback(http.MethodGet, "/emby"+playbackPath, "", http.StatusOK)
-	if len(sources) != 3 || sources[0].ID != baseID || sources[0].Path != mainPath || sources[0].Runtime != 600*10000000 || len(sources[0].MediaStreams) != 2 {
+	if len(sources) != 3 || sources[0].ID != baseID || sources[0].Name != "原版" || sources[0].Path != mainPath || sources[0].Runtime != 600*10000000 || len(sources[0].MediaStreams) != 2 {
 		t.Fatalf("expected unchanged primary followed by two versions: %+v", sources)
 	}
 	byPath := make(map[string]source)
@@ -157,6 +233,12 @@ func TestAlternateVersionsEmbyAPI(t *testing.T) {
 	resp, raw = embyRaw(t, ts, http.MethodGet, "/emby/Videos/"+id+"/AdditionalParts", token, "")
 	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &parts) != nil || parts.Items == nil || len(parts.Items) != 0 {
 		t.Fatalf("alternate source is not a sequential part: %d %s", resp.StatusCode, raw)
+	}
+
+	for _, prefix := range []string{"", "/emby"} {
+		if chosen := getPlayback(http.MethodGet, prefix+playbackPath+"?MediaSourceId="+baseID, "", http.StatusOK); len(chosen) != 1 || chosen[0].ID != baseID || chosen[0].Name != "原版" {
+			t.Fatalf("selected original source: %+v", chosen)
+		}
 	}
 
 	for _, selection := range []struct {
@@ -294,8 +376,8 @@ func TestAnchorlessVersionTagsAndDefaultRemovalEmbyAPI(t *testing.T) {
 	library := onlyLibrary(t, a)
 	type entity struct{ ID, Name string }
 	type source struct {
-		ID, Path     string
-		DirectStream string `json:"DirectStreamUrl"`
+		ID, Path, Name string
+		DirectStream   string `json:"DirectStreamUrl"`
 	}
 	type movieItem struct {
 		ID, Name     string
@@ -472,7 +554,7 @@ func TestAnchorlessVersionTagsAndDefaultRemovalEmbyAPI(t *testing.T) {
 	writeFile(t, anchor, "https://fixture.invalid/anchor.mp4\n")
 	rescan()
 	withAnchor := getMovie()
-	if len(withAnchor.MediaSources) != 2 || withAnchor.MediaSources[0].ID != current.MediaSources[0].ID || withAnchor.MediaSources[1].Path != anchor {
+	if len(withAnchor.MediaSources) != 2 || withAnchor.MediaSources[0].ID != current.MediaSources[0].ID || withAnchor.MediaSources[0].Name != marks[current.MediaSources[0].Path] || withAnchor.MediaSources[1].Path != anchor || withAnchor.MediaSources[1].Name != "原版" {
 		t.Fatalf("adding an unmarked source displaced the existing default: %+v", withAnchor)
 	}
 	for _, remaining := range marks {

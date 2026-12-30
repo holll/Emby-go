@@ -54,7 +54,7 @@ func TestScanProtocolDeletionPublishesBeforeLaterIndexFailure(t *testing.T) {
 	if err := fixture.QueryRow("SELECT value FROM kv WHERE key='g:version'").Scan(&durable); err != nil {
 		t.Fatal(err)
 	}
-	if durable != "3" || s.Version("g:version") != durable {
+	if durable != "4" || s.Version("g:version") != durable {
 		t.Fatalf("committed delete not published before later error: db=%s mirror=%s", durable, s.Version("g:version"))
 	}
 }
@@ -80,7 +80,8 @@ func TestScanReconciliationVersionFailurePreservesMissingRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fixture.Close()
-	if _, err := fixture.Exec(`CREATE TRIGGER fail_reconcile_version BEFORE UPDATE ON kv WHEN NEW.key='g:version' AND CAST(NEW.value AS INTEGER)=3 BEGIN SELECT RAISE(ABORT,'fixture-reconcile-version'); END`); err != nil {
+	// 建库、旧片、正常分组三次提交后，在缺失清理时注入失败。
+	if _, err := fixture.Exec(`CREATE TRIGGER fail_reconcile_version BEFORE UPDATE ON kv WHEN NEW.key='g:version' AND CAST(NEW.value AS INTEGER)=4 BEGIN SELECT RAISE(ABORT,'fixture-reconcile-version'); END`); err != nil {
 		t.Fatal(err)
 	}
 	result, err := ScanWithOptions(context.Background(), s, lib, ScanOptions{Mode: ScanModeFull}, nil)
@@ -90,7 +91,7 @@ func TestScanReconciliationVersionFailurePreservesMissingRows(t *testing.T) {
 	if _, err := s.Movie(missing); err != nil {
 		t.Fatalf("unpublished cleanup deleted missing row: %v", err)
 	}
-	if s.Version("g:version") != "2" {
+	if s.Version("g:version") != "3" {
 		t.Fatalf("failed reconciliation advanced mirror: %s", s.Version("g:version"))
 	}
 	if _, err := fixture.Exec("DROP TRIGGER fail_reconcile_version"); err != nil {
@@ -124,11 +125,11 @@ func TestRescanProtocolDeletionNeedsNoTailBump(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fixture.Close()
-	if _, err := fixture.Exec(`CREATE TRIGGER reject_phantom_bump BEFORE UPDATE ON kv WHEN NEW.key='g:version' AND CAST(NEW.value AS INTEGER)>2 BEGIN SELECT RAISE(ABORT,'fixture-phantom-bump'); END`); err != nil {
+	if _, err := fixture.Exec(`CREATE TRIGGER reject_phantom_bump BEFORE UPDATE ON kv WHEN NEW.key='g:version' AND CAST(NEW.value AS INTEGER)>3 BEGIN SELECT RAISE(ABORT,'fixture-phantom-bump'); END`); err != nil {
 		t.Fatal(err)
 	}
 	result, err := ReindexOne(s, lib, path)
-	if err != nil || result.Skipped != 1 || s.Version("g:version") != "1" {
+	if err != nil || result.Skipped != 1 || s.Version("g:version") != "2" {
 		t.Fatalf("non-destructive result=%+v err=%v version=%s", result, err, s.Version("g:version"))
 	}
 	if _, err := s.Movie(id); err != nil {
@@ -136,7 +137,7 @@ func TestRescanProtocolDeletionNeedsNoTailBump(t *testing.T) {
 	}
 	for i := range 2 {
 		result, err := RescanOne(s, lib, path)
-		if err != nil || result.Skipped != 1 || s.Version("g:version") != "2" {
+		if err != nil || result.Skipped != 1 || s.Version("g:version") != "3" {
 			t.Fatalf("rescan %d result=%+v err=%v version=%s", i, result, err, s.Version("g:version"))
 		}
 	}

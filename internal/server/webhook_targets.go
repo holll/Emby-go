@@ -11,75 +11,14 @@ import (
 	"slices"
 	"strings"
 
-	"emby-go/internal/config"
-	"emby-go/internal/store"
 	"emby-go/internal/webhook"
 	"github.com/gin-gonic/gin"
 )
 
-// R3：多目标 Webhook 的 v2 配置。settings 表仍是唯一持久层；v2 一旦存在就
-// 完全权威（包括 targets:[]），损坏时关闭投递而不是回落旧地址。
-const (
-	settingWebhookV2        = "webhook.config.v2"
-	webhookTargetsBodyLimit = 64 << 10
-	legacyWebhookTargetID   = "wh_legacy"
-)
+const webhookTargetsBodyLimit = 64 << 10
 
-type webhookTargetsConfig struct {
-	Version int              `json:"version"`
-	Targets []webhook.Target `json:"targets"`
-}
-
-func legacyWebhookTargetSpec(cfg config.WebhookConfig) webhook.Target {
-	return webhook.Target{
-		ID:      legacyWebhookTargetID,
-		Name:    "默认目标",
-		Enabled: cfg.Enabled,
-		URL:     cfg.URL,
-		Events:  append([]string(nil), cfg.Events...),
-		Format:  cfg.Format,
-		// 旧空事件仍只代表删除事件，不能迁移成全事件。
-		TimeoutSeconds: cfg.TimeoutSeconds,
-		AllowPrivate:   cfg.AllowPrivate,
-	}
-}
-
-// loadWebhookTargets 读取运行配置：v2 权威；否则把 v1/YAML 封装为唯一
-// legacy 目标（仅内存适配，首次成功保存才写 v2）。
-func loadWebhookTargets(db *store.Store, fallback config.WebhookConfig) ([]webhook.Target, []webhook.Target, config.WebhookConfig, bool, error) {
-	values, err := db.Settings()
-	if err != nil {
-		return nil, nil, config.WebhookConfig{}, false, errors.New("webhook settings unavailable")
-	}
-	if raw, ok := values[settingWebhookV2]; ok {
-		var stored webhookTargetsConfig
-		dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&stored) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) || stored.Version != 2 ||
-			len(stored.Targets) > webhook.MaxTargets {
-			return nil, nil, config.WebhookConfig{}, true, errors.New("webhook multi-target settings invalid")
-		}
-		seen := make(map[string]bool, len(stored.Targets))
-		for i := range stored.Targets {
-			spec, err := webhook.NormalizeTarget(stored.Targets[i])
-			if err != nil || seen[spec.ID] {
-				return nil, nil, config.WebhookConfig{}, true, errors.New("webhook multi-target settings invalid")
-			}
-			seen[spec.ID] = true
-			stored.Targets[i] = spec
-		}
-		// v2 存在时旧单目标接口只保留升级提示；运行态不再读 v1。
-		return stored.Targets, stored.Targets, config.WebhookConfig{}, true, nil
-	}
-	legacyCfg, err := loadWebhookConfig(db, fallback)
-	if err != nil {
-		return nil, nil, config.WebhookConfig{}, false, err
-	}
-	spec, err := webhook.NormalizeTarget(legacyWebhookTargetSpec(legacyCfg))
-	if err != nil {
-		return nil, nil, config.WebhookConfig{}, false, errors.New("webhook settings invalid")
-	}
-	return []webhook.Target{spec}, []webhook.Target{spec}, legacyCfg, false, nil
+func webhookSettingsError(c *gin.Context, status int, code, message string) {
+	c.JSON(status, gin.H{"code": code, "error": message})
 }
 
 func webhookTargetsETag(specs []webhook.Target) string {
@@ -97,18 +36,6 @@ func webhookTargetsView(specs []webhook.Target, multi bool) gin.H {
 		})
 	}
 	return gin.H{"version": 2, "targets": out, "config_etag": webhookTargetsETag(specs), "multi_target": multi}
-}
-
-// publishWebhook 原子替换运行快照；旧快照的已开始投递自行结束。
-func (a *App) publishWebhook(d *webhook.Dispatcher, specs []webhook.Target, legacy config.WebhookConfig, multi bool) {
-	a.webhookMu.Lock()
-	old := a.webhook
-	a.webhook = d
-	a.webhookTargets = append([]webhook.Target(nil), specs...)
-	a.webhookConfig = legacy
-	a.webhookMulti = multi
-	a.webhookMu.Unlock()
-	old.Close()
 }
 
 func (a *App) adminWebhookTargets(c *gin.Context) {
@@ -223,8 +150,8 @@ func (a *App) adminSaveWebhookTargets(c *gin.Context) {
 			return
 		}
 		// 启用删除事件沿用逐目标显式确认；原本已启用并订阅该事件的目标不要求重复确认。
-		if spec.Enabled && containsWebhookEvent(spec.Events, webhook.ItemDeleted) &&
-			!(oldExists && old.Enabled && containsWebhookEvent(old.Events, webhook.ItemDeleted)) && !req.ConfirmDelete {
+		if spec.Enabled && slices.Contains(spec.Events, webhook.ItemDeleted) &&
+			!(oldExists && old.Enabled && slices.Contains(old.Events, webhook.ItemDeleted)) && !req.ConfirmDelete {
 			webhookSettingsError(c, http.StatusBadRequest, "WEBHOOK_DELETE_CONFIRMATION_REQUIRED", "启用删除通知需明确确认：SmartStrm 可能删除远端整个目录")
 			return
 		}
@@ -245,11 +172,14 @@ func (a *App) adminSaveWebhookTargets(c *gin.Context) {
 		webhookSettingsError(c, http.StatusInternalServerError, "WEBHOOK_SETTINGS_UNAVAILABLE", "Webhook 配置保存失败，当前配置未变")
 		return
 	}
-	a.publishWebhook(dispatcher, next, config.WebhookConfig{}, true)
+	// 落库成功后原子替换运行快照，旧快照的已开始投递自行结束。
+	a.webhookMu.Lock()
+	old := a.webhook
+	a.webhook = dispatcher
+	a.webhookTargets = next
+	a.webhookMulti = true
+	a.webhookMu.Unlock()
+	old.Close()
 	c.Header("ETag", webhookTargetsETag(next))
 	c.JSON(http.StatusOK, webhookTargetsView(next, true))
-}
-
-func containsWebhookEvent(events []string, want string) bool {
-	return slices.Contains(events, want)
 }

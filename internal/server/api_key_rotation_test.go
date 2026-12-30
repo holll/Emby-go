@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,6 +22,46 @@ func apiKeyRotationRequest(a *App, method, path, token, ifMatch, body string) *h
 	w := httptest.NewRecorder()
 	a.router.ServeHTTP(w, req)
 	return w
+}
+
+func TestMissingAPIKeyIdentityIsNotFound(t *testing.T) {
+	a, token := logsTestApp(t)
+	db, err := sql.Open("sqlite", a.cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const legacy = "fixture-no-stable-id"
+	digest := sessionDigest(legacy)
+	if _, err := db.Exec(`INSERT INTO api_keys(key,key_hash,name,created_at) VALUES(?,?,'legacy','2026-12-29T00:00:00Z')`, digest, digest); err != nil {
+		t.Fatal(err)
+	}
+	if w := apiKeyRotationRequest(a, http.MethodGet, "/Users/1/Views", legacy, "", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy authentication status=%d", w.Code)
+	}
+	const match = `"ak-0123456789abcdef0123456789abcdef-1"`
+	const current = "fixture-with-stable-id"
+	if _, err := db.Exec(`INSERT INTO api_keys(key,key_hash,stable_id,name,created_at) VALUES(?,?,'fedcba9876543210fedcba9876543210','current','2026-12-29T00:00:00Z')`, sessionDigest(current), sessionDigest(current)); err != nil {
+		t.Fatal(err)
+	}
+	if w := apiKeyRotationRequest(a, http.MethodPost, "/api/admin/apikeys/ak_fedcba9876543210fedcba9876543210/rotate", token, match, `{"reason":"fixture"}`); w.Code != http.StatusPreconditionFailed {
+		t.Fatalf("mismatched identity status=%d", w.Code)
+	}
+	if w := apiKeyRotationRequest(a, http.MethodDelete, "/emby/Auth/Keys/"+current, token, "", ""); w.Code != http.StatusOK {
+		t.Fatalf("Emby delete by key status=%d", w.Code)
+	}
+	if w := apiKeyRotationRequest(a, http.MethodPost, "/api/admin/apikeys/"+legacy+"/rotate", token, match, `{"reason":"fixture"}`); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "API_KEY_NOT_FOUND") {
+		t.Fatalf("legacy rotation status=%d body=%s", w.Code, w.Body.String())
+	}
+	for _, path := range []string{"/api/admin/apikeys/", "/Auth/Keys/", "/emby/Auth/Keys/"} {
+		if w := apiKeyRotationRequest(a, http.MethodDelete, path+legacy, token, "", ""); w.Code != http.StatusNotFound {
+			t.Fatalf("%s legacy delete status=%d", path, w.Code)
+		}
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM api_keys WHERE key=? AND stable_id IS NULL AND version=1", digest).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("old row changed: count=%d err=%v", count, err)
+	}
 }
 
 func TestAdminRotateAPIKeyRequiresVersion(t *testing.T) {

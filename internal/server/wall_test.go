@@ -75,9 +75,7 @@ func TestWallLibraryFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp, body := post("/api/admin/scan", "", token); resp.StatusCode != http.StatusOK {
-		t.Fatalf("扫描: %d %s", resp.StatusCode, body)
-	}
+	requireScan(t, ts, token)
 
 	count := func(query string) int {
 		t.Helper()

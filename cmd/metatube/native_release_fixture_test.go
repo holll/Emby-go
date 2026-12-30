@@ -128,7 +128,7 @@ var (
 
 func compileNativeReleaseFixture(binary string) error {
 	const flags = "-s -w -X main.version=native-rehearsal -X main.commit=fixture -X main.buildTime=fixture"
-	build := exec.Command("go", "build", "-trimpath", "-ldflags", flags, "-o", binary, ".")
+	build := exec.Command("go", "build", "-tags=nomsgpack", "-trimpath", "-ldflags", flags, "-o", binary, ".")
 	// Ignore developer flags, including persisted go env settings.
 	build.Env = append(os.Environ(), "GOENV=off", "GOFLAGS=", "GOEXPERIMENT=",
 		"CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH, "GOAMD64=v1", "GOARM64=v8.0")
@@ -205,7 +205,7 @@ func verifyNativeReleaseFixture(t *testing.T, binary string, fixture nativeRelea
 	wants := map[string]string{
 		"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": runtime.GOARCH,
 		"-trimpath": "true", "-buildmode": "exe",
-		"-gcflags": "", "-asmflags": "", "-tags": "", "GOEXPERIMENT": "",
+		"-gcflags": "", "-asmflags": "", "-tags": "nomsgpack", "GOEXPERIMENT": "",
 	}
 	switch runtime.GOARCH {
 	case "amd64":

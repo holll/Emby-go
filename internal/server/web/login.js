@@ -14,11 +14,12 @@ function render(nextMode, error = '') {
   mode = nextMode;
   const initializing = mode === 'initialize';
   const copy = initializing
-    ? '首次运行需要创建唯一管理员账户。账户信息仅保存在本机 SQLite 数据库中，不外传、不可恢复。'
-    : '使用管理员账户进入媒体库控制台。浏览海报墙请使用 Yamby / iPlay 等 Emby 客户端。';
+    ? '首次使用，请创建本机管理员账户并妥善保存密码。'
+    : '使用管理员账户登录媒体控制台。';
+  document.title = `${initializing ? '初始化' : '登录'} · Emby-go`;
   root.innerHTML = `
     <section class="auth-card">
-      <p class="eyebrow">Emby-go · Archive Console</p>
+      <strong class="auth-brand"><span class="brand-mark" aria-hidden="true"></span>Emby-go</strong>
       <h1>${initializing ? '建立管理员账户' : '欢迎回来'}</h1>
       <p class="auth-copy">${copy}</p>
       <form id="auth-form" class="auth-form" data-mode="${initializing ? 'initialize' : 'login'}">
@@ -44,7 +45,7 @@ function render(nextMode, error = '') {
         <p class="auth-error" role="alert">${esc(error)}</p>
         <button id="auth-submit" class="btn btn-accent" type="submit">${initializing ? '完成初始化' : '登录管理后台'}</button>
       </form>
-      <p class="auth-note">NFO 为元数据真源 · 仅 http/https .strm 进入 Emby</p>
+      <p class="auth-note">观看影片请使用 Emby 客户端。</p>
     </section>`;
 
   const form = document.querySelector('#auth-form');

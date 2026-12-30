@@ -120,7 +120,7 @@ func TestImageDiskCacheReusesVariants(t *testing.T) {
 		t.Fatalf("登录失败: %v", err)
 	}
 	post("/api/admin/libraries", auth.AccessToken, `{"Name":"AV","Path":"`+strings.ReplaceAll(root, `\`, `\\`)+`"}`)
-	post("/api/admin/scan", auth.AccessToken, "")
+	requireScan(t, ts, auth.AccessToken)
 	id, err := app.db.MovieIDByPath(filepath.Join(root, "ABF-018.strm"))
 	if err != nil || id == 0 {
 		t.Fatalf("取影片 id 失败: %d %v", id, err)

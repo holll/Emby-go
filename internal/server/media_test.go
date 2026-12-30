@@ -50,6 +50,27 @@ func TestVideoRange(t *testing.T) {
 	}
 }
 
+func TestSourceQuality(t *testing.T) {
+	for _, tc := range []struct {
+		width, height int
+		scan, want    string
+	}{
+		{3840, 2160, "", "4K"},
+		{4096, 1716, "", "4K"},
+		{2560, 1440, "", "1440p"},
+		{1920, 1080, "interlaced", "1080i"},
+		{1280, 720, "", "720p"},
+		{0, 1080, "", ""},
+	} {
+		if got := sourceQuality(&nfo.VideoStream{Width: tc.width, Height: tc.height, ScanType: tc.scan}); got != tc.want {
+			t.Errorf("sourceQuality(%dx%d, %q) = %q, want %q", tc.width, tc.height, tc.scan, got, tc.want)
+		}
+	}
+	if got := sourceQuality(nil); got != "" {
+		t.Errorf("audio-only source quality = %q", got)
+	}
+}
+
 // TestStreamDisplayHelpers 覆盖客户端展示字段的拼装。
 func TestStreamDisplayHelpers(t *testing.T) {
 	if got := videoDisplayTitle(&nfo.VideoStream{Width: 1920, Height: 1080, Codec: "hevc", Profile: "Main 10"}); got != "1080p HEVC" {
@@ -181,9 +202,7 @@ func TestItemFieldExposure(t *testing.T) {
 	if resp, body := post("/api/admin/libraries", libBody, token); resp.StatusCode != http.StatusOK {
 		t.Fatalf("建库失败: %d %s", resp.StatusCode, body)
 	}
-	if resp, body := post("/api/admin/scan", "", token); resp.StatusCode != http.StatusOK {
-		t.Fatalf("扫描失败: %d %s", resp.StatusCode, body)
-	}
+	requireScan(t, ts, token)
 
 	id, err := a.db.MovieIDByPath(filepath.Join(root, "x.strm"))
 	if err != nil || id == 0 {

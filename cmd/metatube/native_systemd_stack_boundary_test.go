@@ -120,14 +120,10 @@ func assertNativeSystemdStackBoundary(t *testing.T, base, state, token, mode, de
 	if libraryID == 0 {
 		t.Fatal("created stack library missing")
 	}
-	scan := func(scanMode string) scanner.Result {
+	scan := func(scanMode string) *scanner.Result {
 		t.Helper()
-		raw := call(http.MethodPost, fmt.Sprintf("/api/admin/scan?library_id=%d&mode=%s", libraryID, scanMode), "")
-		var result scanner.Result
-		if err := json.Unmarshal(raw, &result); err != nil {
-			t.Fatalf("scan result: %v %s", err, raw)
-		}
-		return result
+		query := fmt.Sprintf("?library_id=%d&mode=%s", libraryID, scanMode)
+		return nativeScan(t, client, base, token, query, "succeeded").Result
 	}
 	if result := scan("full"); result.Success != 1 || result.Pending != 1 || result.Incomplete || !result.CleanupPerformed {
 		t.Fatalf("baseline scan: %+v", result)

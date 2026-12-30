@@ -78,14 +78,17 @@ func (a *App) adminRotateAPIKey(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "需要交互登录会话", "code": "AUTH_SESSION_REQUIRED"})
 		return
 	}
-	pathStable, pathErr := a.db.ResolveAPIKeyStableID(c.Param("key"))
-	if pathErr != nil || pathStable != stable {
+	pathStable, err := a.db.ResolveAPIKeyStableID(c.Param("key"))
+	if err == nil && pathStable != stable {
 		c.AbortWithStatusJSON(http.StatusPreconditionFailed, gin.H{
 			"error": "If-Match 与路径中的密钥不一致", "code": "API_KEY_VERSION_STALE",
 		})
 		return
 	}
-	rotated, err := a.db.RotateAPIKeyForRequest(proof, proof, stable, expectedVersion)
+	var rotated store.APIKey
+	if err == nil {
+		rotated, err = a.db.RotateAPIKeyForRequest(proof, proof, stable, expectedVersion)
+	}
 	switch {
 	case err == nil:
 	case errors.Is(err, store.ErrAPIKeyNotFound):

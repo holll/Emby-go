@@ -46,7 +46,7 @@ func (s *Store) adminUserTxContext(ctx context.Context, actorID int64, write fun
 				return ErrAdminGenerationStale
 			}
 			var exists int
-			query := "SELECT 1 FROM api_keys WHERE key=? AND user_id=?"
+			query := "SELECT 1 FROM api_keys WHERE key=? AND user_id=? AND stable_id<>''"
 			if u.requestSession {
 				query = "SELECT 1 FROM access_tokens WHERE token=? AND user_id=? AND auth_generation=? AND (expires_at IS NULL OR expires_at>?)"
 			}

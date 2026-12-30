@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strconv"
 	"sync"
 	"time"
@@ -146,6 +147,7 @@ func (a *App) embyWebSocket(c *gin.Context) {
 		_ = conn.CloseNow()
 	}()
 
+	slog.Info("WebSocket 已连接", "route", c.FullPath())
 	conn.SetReadLimit(wsReadLimit)
 	for {
 		// 客户端动作帧（如 Context）当前不改变服务端状态；读取只为驱动库的

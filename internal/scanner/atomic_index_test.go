@@ -47,7 +47,7 @@ func TestScanPublishesCommittedItemsBeforeLaterFailure(t *testing.T) {
 	if result.Success != 1 || result.Pending != 0 {
 		t.Fatalf("uncommitted row counted as success: %+v", result)
 	}
-	if s.Version("g:version") != "2" {
+	if s.Version("g:version") != "3" {
 		t.Fatalf("first item not published or failed item published: %s", s.Version("g:version"))
 	}
 	a, err := s.MovieIDByPath(filepath.Join(root, "a.strm"))
@@ -113,8 +113,8 @@ func TestScanReadFailureDoesNotDeleteMissingSources(t *testing.T) {
 	if _, err := s.Movie(protocol); !store.NotFound(err) {
 		t.Fatalf("protocol change not reconciled: %v", err)
 	}
-	// Two fixture IndexMovie commits, then the healthy group and protocol removal.
-	if s.Version("g:version") != "4" {
+	// Library creation and two fixture IndexMovie commits, then the healthy group and protocol removal.
+	if s.Version("g:version") != "5" {
 		t.Fatalf("committed protocol removal not published despite later read failure: %s", s.Version("g:version"))
 	}
 	// Make the symlink readable without deleting/replacing it, then retry.

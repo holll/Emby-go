@@ -25,7 +25,7 @@ func TestRunStreamsCandidatesAcrossBatches(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	progress, err := sc.Run(context.Background(), RunOptions{LibraryID: lib.ID, OnlyMissing: true})
+	progress, err := sc.Run(context.Background(), 250, RunOptions{LibraryID: lib.ID, OnlyMissing: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,8 +37,8 @@ func TestRunStreamsCandidatesAcrossBatches(t *testing.T) {
 	}
 }
 
-// Limit 跨批生效：只处理前 N 部，Total 也按 N 报告。
-func TestRunStreamsHonorsLimit(t *testing.T) {
+// 本轮计划数已由受理入口计算；即使库内还有更多候选，也只处理前 N 部。
+func TestRunStreamsHonorsAcceptedTotal(t *testing.T) {
 	backend := fakeBackend(t)
 	sc := newTestScraper(t, backend.URL, DefaultConfig())
 	lib, err := sc.store.AddLibrary("AV", t.TempDir())
@@ -53,7 +53,7 @@ func TestRunStreamsHonorsLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	progress, err := sc.Run(context.Background(), RunOptions{LibraryID: lib.ID, OnlyMissing: true, Limit: 2})
+	progress, err := sc.Run(context.Background(), 2, RunOptions{LibraryID: lib.ID, OnlyMissing: true})
 	if err != nil {
 		t.Fatal(err)
 	}
